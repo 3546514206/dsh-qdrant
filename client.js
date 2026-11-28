@@ -1,7 +1,7 @@
 window.__ModuleLoader__.load({
   id: 'dsh-qdrant',
   factory(require) {
-    console.log('[dsh-qdrant] client build 20261128-6 (nebula view)');
+    console.log('[dsh-qdrant] client build 20261129-19 (nebula view)');
     const React = require('react');
     const h = React.createElement;
 
@@ -34,7 +34,7 @@ window.__ModuleLoader__.load({
       storageNote: '连接信息仅保存在本机的 DSH 客户端存储中。',
       collections: '集合',
       refresh: '刷新',
-      loading: '加载中…（build 20261128-6）',
+      loading: '加载中…（build 20261129-19）',
       empty: '服务器上还没有集合。',
       fetchFail: '加载失败',
       backToList: '返回集合列表',
@@ -54,6 +54,10 @@ window.__ModuleLoader__.load({
       embModelPlaceholder: 'bge-m3',
       embKeyLabel: 'Embedding API Token（可选）',
       embKeyPlaceholder: '留空表示匿名访问',
+      embProtoLabel: '服务协议',
+      embProtoOpenAI: 'OpenAI 兼容（/embeddings）',
+      embProtoOllama: 'Ollama（/api/embed）',
+      embProtoOllamaLegacy: 'Ollama 旧版（/api/embeddings）',
       embTest: '测试向量服务',
       searchTitle: '向量搜索',
       searchPlaceholder: '输入文字进行语义搜索…',
@@ -83,7 +87,12 @@ window.__ModuleLoader__.load({
       nebulaLoadingPoints: '拉取向量中…',
       nebulaComputing: '计算投影中…',
       nebulaEmpty: '该集合没有数据。',
-      nebulaLimitLabel: '点数上限',
+      nebulaLimitLabel: '本次加载数',
+      nebulaShapeLabel: '星系形状',
+      settingsNebulaTitle: '星云视图',
+      settingsNebulaPoints: '点数配额',
+      settingsNebulaPointsHint: '允许加载的最大点数，正整数，默认 20000',
+      settingsNebulaRangeError: '请输入有效数值（点数为正整数）',
       nebulaClose: '关闭',
       nebulaHits: '命中',
       nebulaNeedVector: '该集合的向量无法读取（可能是 named vectors），星云需要向量数据。',
@@ -130,6 +139,10 @@ window.__ModuleLoader__.load({
       embModelPlaceholder: 'bge-m3',
       embKeyLabel: 'Embedding API token (optional)',
       embKeyPlaceholder: 'Leave empty for anonymous access',
+      embProtoLabel: 'Protocol',
+      embProtoOpenAI: 'OpenAI compatible (/embeddings)',
+      embProtoOllama: 'Ollama (/api/embed)',
+      embProtoOllamaLegacy: 'Ollama legacy (/api/embeddings)',
       embTest: 'Test embedding service',
       searchTitle: 'Vector search',
       searchPlaceholder: 'Type text for semantic search…',
@@ -159,7 +172,12 @@ window.__ModuleLoader__.load({
       nebulaLoadingPoints: 'Fetching vectors…',
       nebulaComputing: 'Projecting…',
       nebulaEmpty: 'This collection has no points.',
-      nebulaLimitLabel: 'Point limit',
+      nebulaLimitLabel: 'Points this load',
+      nebulaShapeLabel: 'Galaxy shape',
+      settingsNebulaTitle: 'Nebula View',
+      settingsNebulaPoints: 'Point quota',
+      settingsNebulaPointsHint: 'max points allowed to load, positive integer, default 20000',
+      settingsNebulaRangeError: 'Enter a valid number (points: positive integer)',
       nebulaClose: 'Close',
       nebulaNeedVector: 'Vectors of this collection cannot be read (named vectors?); the nebula needs vector data.',
       payloadEmpty: 'No payload on this point',
@@ -170,7 +188,7 @@ window.__ModuleLoader__.load({
     // no access to host process environment variables, so there is no env
     // fallback: the user fills in Base URL / token on the settings page.
     function readConfig() {
-      const empty = { baseUrl: '', token: '', embUrl: '', embModel: '', embKey: '', nebulaMaxPoints: NEBULA_POINTS_DEFAULT, nebulaCollection: '' };
+      const empty = { baseUrl: '', token: '', embUrl: '', embModel: '', embKey: '', embProto: 'openai', nebulaMaxPoints: NEBULA_POINTS_QUOTA_DEFAULT, nebulaPoints: NEBULA_POINTS_DEFAULT, nebulaCollection: '' };
       try {
         const raw = window.localStorage.getItem(STORE_KEY);
         if (!raw) return empty;
@@ -181,19 +199,26 @@ window.__ModuleLoader__.load({
           embUrl: String(parsed.embUrl ?? ''),
           embModel: String(parsed.embModel ?? ''),
           embKey: String(parsed.embKey ?? ''),
+          embProto: parsed.embProto === 'ollama' || parsed.embProto === 'ollama-legacy' ? parsed.embProto : 'openai',
           nebulaMaxPoints: clampMaxPoints(parsed.nebulaMaxPoints),
+          nebulaPoints: clampMaxPoints(parsed.nebulaPoints),
           nebulaCollection: String(parsed.nebulaCollection ?? ''),
         };
       } catch {
         return empty;
       }
     }
-    // Star-nebula point fetch limit: default 1024, clamped to sane bounds.
+    // Star-nebula point limits. Two distinct values (user clarification):
+    // - `nebulaMaxPoints` (settings page "点数配额") is the QUOTA — the max the
+    //   user allows the nebula to ever load.
+    // - `nebulaPoints` (toolbar "点数上限") is the per-load amount the user
+    //   picks at operation time; each load uses min(toolbar, quota).
+    const NEBULA_POINTS_QUOTA_DEFAULT = 20000;
     const NEBULA_POINTS_DEFAULT = 1024;
     function clampMaxPoints(value) {
       const n = Number(value);
-      if (!Number.isFinite(n) || n <= 0) return NEBULA_POINTS_DEFAULT;
-      return Math.max(10, Math.min(20000, Math.round(n)));
+      if (!Number.isFinite(n) || n < 1) return NEBULA_POINTS_DEFAULT;
+      return Math.round(n); // no upper cap: what the user sets is the limit
     }
     function writeConfig(config) {
       window.localStorage.setItem(STORE_KEY, JSON.stringify(config));
@@ -239,6 +264,11 @@ window.__ModuleLoader__.load({
       const limit = timeoutMs ?? REQUEST_TIMEOUT_MS;
       if (isTimeout(e) || /请求超时/.test(e && e.message)) return new Error('请求超时（' + Math.round(limit / 1000) + ' 秒）：服务器未响应，地址或端口可能有误');
       if (e instanceof TypeError) return new Error('请检查连接配置');
+      // Typed-array allocation failures (huge point limits) get a plain-language
+      // message instead of a raw V8 error.
+      if (/array buffer allocation|invalid array length/i.test((e && e.message) || '')) {
+        return new Error('内存不足：点数上限超出浏览器可用内存，请调小「点数上限」后重试');
+      }
       return e;
     }
     function qdrantHeaders(config) {
@@ -311,17 +341,36 @@ window.__ModuleLoader__.load({
     }
 
     // ------------------------------------------------------- embedding api
-    // OpenAI-compatible /embeddings on a separate service (Infinity on the
-    // 91 server). Configured as its own URL/model/key triple.
+    // Embedding services, selectable protocol (config.embProto):
+    // - 'openai' (default): OpenAI-compatible POST /embeddings {model, input}
+    //   → {data:[{embedding}]}. Used by Infinity on the 91 server.
+    // - 'ollama': POST /api/embed {model, input} → {embeddings:[…]} (current
+    //   Ollama API).
+    // - 'ollama-legacy': POST /api/embeddings {model, prompt} → {embedding:[…]}
+    //   (legacy Ollama API, still served for compatibility).
     async function embedText(config, text) {
       if (config.embUrl.trim() === '' || config.embModel.trim() === '') throw new Error('NEED_EMB_CONFIG');
       const base = config.embUrl.trim().replace(/\/+$/, '');
       const headers = { 'Content-Type': 'application/json' };
       if (config.embKey.trim() !== '') headers['Authorization'] = 'Bearer ' + config.embKey.trim();
+      const model = config.embModel.trim();
+      const proto = config.embProto === 'ollama' ? 'ollama'
+        : config.embProto === 'ollama-legacy' ? 'ollama-legacy' : 'openai';
+      let path, payload, extract;
+      if (proto === 'ollama') {
+        path = '/api/embed'; payload = { model, input: [text] };
+        extract = (body) => Array.isArray(body && body.embeddings) ? body.embeddings[0] : undefined;
+      } else if (proto === 'ollama-legacy') {
+        path = '/api/embeddings'; payload = { model, prompt: text };
+        extract = (body) => (body && body.embedding);
+      } else {
+        path = '/embeddings'; payload = { model, input: [text] };
+        extract = (body) => (body && body.data && body.data[0] && body.data[0].embedding);
+      }
       let response;
       try {
-        response = await withTimeout(fetch(base + '/embeddings', Object.assign({
-          method: 'POST', headers, body: JSON.stringify({ model: config.embModel.trim(), input: [text] }),
+        response = await withTimeout(fetch(base + path, Object.assign({
+          method: 'POST', headers, body: JSON.stringify(payload),
         }, fetchTimeout())));
       } catch (e) {
         if (isTimeout(e)) throw new Error('请求超时（10 秒）：Embedding 服务器未响应，地址或端口可能有误');
@@ -332,7 +381,7 @@ window.__ModuleLoader__.load({
         const detail = body && (body.detail || (body.error && body.error.message));
         throw new Error('HTTP ' + response.status + (detail ? ': ' + detail : ''));
       }
-      const vector = body && body.data && body.data[0] && body.data[0].embedding;
+      const vector = extract(body);
       if (!Array.isArray(vector)) throw new Error('Embedding 服务返回格式异常');
       return vector;
     }
@@ -422,104 +471,6 @@ window.__ModuleLoader__.load({
       return point ? point.payload ?? null : null;
     }
 
-    async function computeBasis(points) {
-      const n = points.length;
-      const dim = vectorOf(points[0]).length;
-      const mean = new Float64Array(dim);
-      for (let s = 0; s < n; s++) {
-        const v = vectorOf(points[s]);
-        for (let i = 0; i < dim; i++) mean[i] += v[i];
-      }
-      for (let i = 0; i < dim; i++) mean[i] /= n;
-
-      // Covariance from a strided sample (<= 800 rows), accumulated
-      // symmetrically into the lower triangle only.
-      const stride = Math.max(1, Math.ceil(n / 800));
-      let sampleCount = 0;
-      for (let s = 0; s < n; s += stride) sampleCount++;
-      const C = new Float64Array(dim * dim);
-      for (let s = 0; s < n; s += stride) {
-        const v = vectorOf(points[s]);
-        for (let i = 0; i < dim; i++) {
-          const vi = v[i] - mean[i];
-          const row = i * dim;
-          for (let j = 0; j <= i; j++) C[row + j] += vi * (v[j] - mean[j]);
-        }
-      }
-      const invN = 1 / sampleCount;
-      for (let k = 0; k < C.length; k++) C[k] *= invN;
-      for (let i = 0; i < dim; i++) for (let j = 0; j < i; j++) C[j * dim + i] = C[i * dim + j];
-      await tick();
-
-      // Top-3 eigenvectors via power iteration with deflation.
-      const basis = [];
-      let seed = 0x9e3779b9;
-      const rand = () => {
-        seed = (seed * 1103515245 + 12345) & 0x7fffffff;
-        return seed / 0x7fffffff - 0.5;
-      };
-      for (let c = 0; c < 3; c++) {
-        let b = new Float64Array(dim);
-        let norm = 0;
-        for (let i = 0; i < dim; i++) { b[i] = rand(); norm += b[i] * b[i]; }
-        norm = Math.sqrt(norm) || 1;
-        for (let i = 0; i < dim; i++) b[i] /= norm;
-        let lambda = 0;
-        for (let it = 0; it < 48; it++) {
-          const w = new Float64Array(dim);
-          for (let i = 0; i < dim; i++) {
-            const row = i * dim;
-            let acc = 0;
-            for (let j = 0; j < dim; j++) acc += C[row + j] * b[j];
-            w[i] = acc;
-          }
-          let wn = 0;
-          for (let i = 0; i < dim; i++) wn += w[i] * w[i];
-          lambda = Math.sqrt(wn);
-          wn = wn || 1;
-          for (let i = 0; i < dim; i++) b[i] = w[i] / Math.sqrt(wn);
-          if (it % 8 === 7) await tick();
-        }
-        for (let i = 0; i < dim; i++) {
-          const row = i * dim;
-          const bi = b[i];
-          for (let j = 0; j < dim; j++) C[row + j] -= lambda * bi * b[j];
-        }
-        basis.push(b);
-        await tick();
-      }
-      return { basis, mean };
-    }
-
-    // Project every point with a previously computed basis, then normalize
-    // into a unit-ish box. Cheap enough to run after every streamed page.
-    function projectAll(points, { basis, mean }) {
-      const n = points.length;
-      const dim = mean.length;
-      const coords = new Float32Array(n * 3);
-      let maxAbs = 0;
-      for (let s = 0; s < n; s++) {
-        const v = vectorOf(points[s]);
-        let a = 0, bb = 0, cc = 0;
-        for (let i = 0; i < dim; i++) {
-          const d = v[i] - mean[i];
-          a += d * basis[0][i]; bb += d * basis[1][i]; cc += d * basis[2][i];
-        }
-        coords[s * 3] = a; coords[s * 3 + 1] = bb; coords[s * 3 + 2] = cc;
-        maxAbs = Math.max(maxAbs, Math.abs(a), Math.abs(bb), Math.abs(cc));
-      }
-      if (maxAbs > 0) {
-        const inv = 1 / maxAbs;
-        for (let k = 0; k < coords.length; k++) coords[k] *= inv;
-      }
-      return coords;
-    }
-
-    async function computeLayout(points) {
-      const layout = await computeBasis(points);
-      return projectAll(points, layout);
-    }
-
     // k-means with farthest-point seeding (deterministic, good spread).
     function kmeansAssign(coords, n, kRaw) {
       const k = Math.max(2, Math.min(kRaw, n));
@@ -577,8 +528,6 @@ window.__ModuleLoader__.load({
       return labels;
     }
 
-    // Cached parse of the theme ring color for edge gradients.
-    const ringRGBCache = { key: null, rgb: null };
     // Stellar-temperature palette (O→M): each semantic cluster becomes a
     // "stellar population" of one spectral color; realistic, no candy hues.
     // Session-level nebula state: survives view switches (the conversation
@@ -700,84 +649,6 @@ window.__ModuleLoader__.load({
           S.screen[i * 3 + 2] = depth;
           order[i] = i;
         }
-        // gossamer threads under the points — screen coords are ready here.
-        // Each thread is a bowed quadratic curve stroked in tapered segments
-        // (bright mid-thread, fading tails) for the interstellar-filament
-        // look; straight lines read as a graph, not a nebula.
-        if (S.edges && S.edges.length) {
-          // very dense thread fields animate half the threads (others stay
-          // static) to keep the frame budget
-          const animEvery = S.edges.length > 6000 ? 2 : 1;
-          g.lineCap = 'round';
-          // Gradients need rgba() strings; parse ringColor once per frame.
-          if (ringRGBCache.key !== ringColor) {
-            const m = /^#([0-9a-f]{6})$/i.exec(ringColor);
-            ringRGBCache.key = ringColor;
-            ringRGBCache.rgb = m
-              ? [parseInt(m[1].slice(0, 2), 16), parseInt(m[1].slice(2, 4), 16), parseInt(m[1].slice(4, 6), 16)]
-              : [200, 200, 210];
-          }
-          const cr = ringRGBCache.rgb[0], cg = ringRGBCache.rgb[1], cb = ringRGBCache.rgb[2];
-          const rgba = (a) => 'rgba(' + cr + ',' + cg + ',' + cb + ',' + a.toFixed(3) + ')';
-          let ei = 0;
-          for (let k = 0; k < S.edges.length; k++) {
-            const e = S.edges[k];
-            const ax = S.screen[e.i * 3], ay = S.screen[e.i * 3 + 1];
-            const bx = S.screen[e.j * 3], by = S.screen[e.j * 3 + 1];
-            const da = S.screen[e.i * 3 + 2], db = S.screen[e.j * 3 + 2];
-            if (da >= DIST - 0.05 || db >= DIST - 0.05) continue;
-            const dx = bx - ax, dy = by - ay;
-            const len2 = dx * dx + dy * dy;
-            if (len2 < 1) continue;
-            // gravity deflection: each thread arcs toward the denser end —
-            // the control point slides along the chord toward the massive
-            // hub, so lines visibly converge on dense regions
-            const hsh = Math.abs(((e.i * 73856093) ^ (e.j * 19349663)) % 1000) / 1000;
-            const len = Math.sqrt(len2);
-            const towardJ = !S.deg || S.deg[e.j] > S.deg[e.i];
-            const pull = (S.deg && S.deg[e.i] !== S.deg[e.j] ? 0.14 + 0.14 * hsh : 0) * (towardJ ? 1 : -1);
-            const bow = len * (0.06 + 0.05 * hsh);
-            const mx = (ax + bx) / 2 + dx * pull + (-dy / len) * bow;
-            const my = (ay + by) / 2 + dy * pull + (dx / len) * bow;
-            let boost = 1;
-            if (S.hits !== null) boost = (S.hits.has(e.i) || S.hits.has(e.j)) ? 3 : 0.05;
-            if (e.i === S.selected || e.j === S.selected) boost = Math.max(boost, 6);
-            const animated = (ei++ % animEvery) === 0;
-            // breathing: whole thread slowly brightens and dims; a glimmer
-            // pulse travels toward the denser end (gravity), offset per thread
-            const breathe = animated && T > 0 ? 0.72 + 0.28 * Math.sin(T * 0.0012 + hsh * 6.2832) : 1;
-            const rawPulse = animated && T > 0 ? ((T * 0.00022 + hsh) % 1) : -1;
-            const pulse = rawPulse >= 0 && S.edgeFlow && S.edgeFlow[k] === 1 ? 1 - rawPulse : rawPulse;
-            // One smooth quadratic stroke per thread — no segmentation. The
-            // end fade comes from a gradient along the chord; short threads
-            // skip the gradient and stroke with a flat low alpha.
-            const base = Math.min(0.6, e.alpha * breathe * boost);
-            if (base < 0.008) continue;
-            g.lineWidth = Math.max(0.5, rBase * 0.22);
-            g.beginPath();
-            g.moveTo(ax, ay);
-            g.quadraticCurveTo(mx, my, bx, by);
-            if (Math.sqrt(len2) > 60) {
-              const grad = g.createLinearGradient(ax, ay, bx, by);
-              grad.addColorStop(0, rgba(base * 0.1));
-              grad.addColorStop(0.5, rgba(base));
-              if (pulse >= 0) {
-                const w = 0.045;
-                if (pulse - w > 0.01) grad.addColorStop(pulse - w, rgba(base));
-                grad.addColorStop(Math.min(0.99, Math.max(0.01, pulse)), rgba(Math.min(0.85, base * 2.2)));
-                if (pulse + w < 0.99) grad.addColorStop(pulse + w, rgba(base));
-              }
-              grad.addColorStop(1, rgba(base * 0.1));
-              g.strokeStyle = grad;
-            } else {
-              g.globalAlpha = base * 0.7;
-              g.strokeStyle = ringColor;
-            }
-            g.stroke();
-            g.globalAlpha = 1;
-          }
-          g.strokeStyle = ringColor;
-        }
         order.sort((a, b) => S.screen[b * 3 + 2] - S.screen[a * 3 + 2]);
         for (const i of order) {
           const sx = S.screen[i * 3], sy = S.screen[i * 3 + 1];
@@ -787,7 +658,9 @@ window.__ModuleLoader__.load({
           // breathing: each star slowly swells and fades on its own phase
           const phase = ((i * 2654435761) % 1000) / 1000 * 6.2832;
           const twinkle = dimmed ? 1 : 0.78 + 0.22 * Math.sin(T * 0.0016 + phase);
-          const alpha = dimmed ? 0.08 : (isHit ? 0.95 : 0.72) * twinkle;
+          // light mode: near-opaque "ink stamp" — translucent stacking on a
+          // white background mixes hues into mud, so draw crisp instead
+          const alpha = dimmed ? 0.08 : (isHit ? 0.95 : (S.light ? 0.88 : 0.72)) * twinkle;
           const rad = rBase * (0.7 + 0.5 * pers) * (isHit ? 2.6 : 1) * (dimmed ? 1 : 0.88 + 0.24 * twinkle);
           g.fillStyle = S.colors[i];
           // star look: faint tight glow, a sharp bright core, and four
@@ -823,7 +696,7 @@ window.__ModuleLoader__.load({
           }
           if (i === S.selected || i === S.hover) {
             g.globalAlpha = 0.9;
-            g.strokeStyle = i === S.selected ? ringColor : 'rgba(255,255,255,0.6)';
+            g.strokeStyle = i === S.selected ? ringColor : (S.hoverRing || 'rgba(255,255,255,0.6)');
             g.lineWidth = Math.max(1, rBase * 0.6);
             g.beginPath(); g.arc(sx, sy, rad + rBase * 1.6, 0, 6.2832); g.stroke();
           }
@@ -884,7 +757,11 @@ window.__ModuleLoader__.load({
         if (!S.moved) {
           const rect = canvas.getBoundingClientRect();
           const dpr = window.devicePixelRatio || 1;
-          onPick(pick((e.clientX - rect.left) * dpr, (e.clientY - rect.top) * dpr));
+          // Report the pick's canvas-space CSS coordinates so the bubble can
+          // anchor to where the user actually clicked (per-frame anchor
+          // reporting turned out to be unreliable — see NebulaView.pickRef).
+          const idx = pick((e.clientX - rect.left) * dpr, (e.clientY - rect.top) * dpr);
+          onPick(idx, e.clientX - rect.left, e.clientY - rect.top);
         }
       };
       const onWheel = (e) => {
@@ -902,23 +779,64 @@ window.__ModuleLoader__.load({
 
       return {
         resize,
-        setData(coords, colors, edges) {
+        setData(coords, colors) {
+          // Theme-aware star tint: star colors are spectral (bright values
+          // designed to glow on a dark sky). On a light background they are
+          // nearly invisible, so detect the host bg luminance and darken the
+          // palette once per setData. Detection uses a real DOM probe because
+          // the token is a var() chain — getComputedStyle on the token itself
+          // returns the unresolved text.
+          try {
+            const probe = document.createElement('div');
+            probe.style.background = 'var(--dsw-alias-bg-base)';
+            probe.style.display = 'none';
+            canvas.parentElement.appendChild(probe);
+            const bg = getComputedStyle(probe).backgroundColor;
+            probe.remove();
+            const mm = /(\d+)[,\s]+(\d+)[,\s]+(\d+)/.exec(bg || '');
+            const lum = mm ? (0.299 * mm[1] + 0.587 * mm[2] + 0.114 * mm[3]) / 255 : 0;
+            S.light = lum > 0.55;
+          } catch { S.light = false; }
+          if (S.light && Array.isArray(colors)) {
+            // Light mode: don't darken (darkening turns spectral hues into
+            // mud). Keep the hue, pin lightness to ~0.34 and boost
+            // saturation so stars read as vivid ink/amber/rust on white.
+            colors = colors.map((c) => {
+              const cm = /(\d+)[,\s]+(\d+)[,\s]+(\d+)/.exec(c);
+              if (!cm) return c;
+              let r = +cm[1] / 255, gg = +cm[2] / 255, b = +cm[3] / 255;
+              const mx = Math.max(r, gg, b), mn = Math.min(r, gg, b);
+              let h = 0, s = 0;
+              const l = (mx + mn) / 2;
+              if (mx !== mn) {
+                const d = mx - mn;
+                s = l > 0.5 ? d / (2 - mx - mn) : d / (mx + mn);
+                if (mx === r) h = ((gg - b) / d + (gg < b ? 6 : 0));
+                else if (mx === gg) h = (b - r) / d + 2;
+                else h = (r - gg) / d + 4;
+                h *= 60;
+              }
+              if (s < 0.35) s = 0.35; else s = Math.min(0.5, s * 1.2);
+              const L = 0.46;
+              const q = L < 0.5 ? L * (1 + s) : L + s - L * s;
+              const p = 2 * L - q;
+              const t2 = (tt) => {
+                if (tt < 0) tt += 1; if (tt > 1) tt -= 1;
+                if (tt < 1 / 6) return p + (q - p) * 6 * tt;
+                if (tt < 1 / 2) return q;
+                if (tt < 2 / 3) return p + (q - p) * (2 / 3 - tt) * 6;
+                return p;
+              };
+              const rr = Math.round(t2(h / 360 + 1 / 3) * 255);
+              const ggr = Math.round(t2(h / 360) * 255);
+              const bb = Math.round(t2(h / 360 - 1 / 3) * 255);
+              return 'rgb(' + rr + ',' + ggr + ',' + bb + ')';
+            });
+          }
+          S.hoverRing = S.light ? 'rgba(40,40,48,0.55)' : 'rgba(255,255,255,0.6)';
           S.coords = coords; S.colors = colors;
           S.n = coords.length / 3;
           S.screen = new Float32Array(S.n * 3);
-          S.edges = Array.isArray(edges) && edges.length ? edges : null;
-          // node degree = local density → thread pulses flow "downhill"
-          // toward denser regions (gravity)
-          if (S.edges) {
-            const deg = new Uint16Array(S.n);
-            for (const e of S.edges) { deg[e.i]++; deg[e.j]++; }
-            S.deg = deg;
-            S.edgeFlow = new Uint8Array(S.edges.length);
-            for (let k = 0; k < S.edges.length; k++) {
-              const e = S.edges[k];
-              S.edgeFlow[k] = deg[e.i] <= deg[e.j] ? 0 : 1; // 0: i→j, 1: j→i
-            }
-          } else { S.deg = null; S.edgeFlow = null; }
           S.selected = -1; S.hover = -1;
           draw();
           ensureAnim();
@@ -993,6 +911,29 @@ window.__ModuleLoader__.load({
           type: type ?? 'text', spellCheck: false,
           onChange: (event) => onChange(event.target.value),
         }));
+    }
+
+    // Styled <select>: same visual language as Field's text inputs. The
+    // native dropdown arrow is hidden (appearance:none) and replaced by a
+    // theme-token chevron that can't steal clicks (pointerEvents:none).
+    function SelectField({ label, value, onChange, children }) {
+      return h('label', null,
+        h('span', { style: labelStyle }, label),
+        h('div', { style: { position: 'relative' } },
+          h('select', {
+            style: Object.assign({}, inputStyle, {
+              appearance: 'none', WebkitAppearance: 'none',
+              paddingRight: 30, cursor: 'pointer', height: 36,
+            }),
+            value, onChange: (e) => onChange(e.target.value),
+          }, children),
+          h('span', {
+            style: {
+              position: 'absolute', right: 10, top: '50%', transform: 'translateY(-50%)',
+              fontSize: 10, lineHeight: 1, pointerEvents: 'none',
+              color: 'var(--dsw-alias-label-tertiary)',
+            },
+          }, '▾')));
     }
 
     function errorBox(t, message) {
@@ -1125,7 +1066,7 @@ window.__ModuleLoader__.load({
             h('option', { value: 'Dot' }, 'Dot'),
             h('option', { value: 'Manhattan' }, 'Manhattan'))),
         h('div', { style: { marginTop: 12 } },
-          h('button', { style: buttonStyle, onClick: submitCreate }, t('create'))));
+          h('button', { className: 'dshq-btn', style: buttonStyle, onClick: submitCreate }, t('create'))));
 
       const noticeLine = notice === null ? null
         : notice.kind === 'busy' ? h('div', { key: 'n-b', style: muted }, t('loading'))
@@ -1163,8 +1104,8 @@ window.__ModuleLoader__.load({
             }, String(items.length))
             : null),
         h('div', { style: { display: 'flex', gap: 8 } },
-          h('button', { style: buttonStyle, onClick: () => { setNotice(null); setCreateOpen((v) => !v); } }, t('createTitle')),
-          h('button', { style: buttonStyle, onClick: () => setReload((n) => n + 1) }, t('refresh'))));
+          h('button', { className: 'dshq-btn', style: buttonStyle, onClick: () => { setNotice(null); setCreateOpen((v) => !v); } }, t('createTitle')),
+          h('button', { className: 'dshq-btn', style: buttonStyle, onClick: () => setReload((n) => n + 1) }, t('refresh'))));
 
       let rows;
       if (error !== null) {
@@ -1274,7 +1215,7 @@ window.__ModuleLoader__.load({
             onChange: (e) => setQuery(e.target.value),
             onKeyDown: (e) => { if (e.key === 'Enter') runSearch(); },
           }),
-          h('button', { style: buttonStyle, onClick: runSearch }, searching ? t('searching') : t('searchGo'))),
+          h('button', { className: 'dshq-btn', style: buttonStyle, onClick: runSearch }, searching ? t('searching') : t('searchGo'))),
         !embReady ? h('div', { style: Object.assign({}, muted, { marginTop: 6 }) }, t('searchNeedsEmb')) : null,
         searchError !== null ? h('div', { style: { fontSize: 12, color: '#d0453c', margin: '8px 0 0' } }, searchError) : null,
         results !== null && (results.length === 0
@@ -1325,7 +1266,7 @@ window.__ModuleLoader__.load({
           h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between' } },
             h('div', { style: labelStyle }, t('sample')),
             h('div', { style: { display: 'flex', gap: 8 } },
-              h('button', { style: buttonStyle, onClick: () => setWithVector((v) => !v) },
+              h('button', { className: 'dshq-btn', style: buttonStyle, onClick: () => setWithVector((v) => !v) },
                 withVector ? t('hideVectors') : t('showVectors')))),
           h('div', {
             style: {
@@ -1338,9 +1279,10 @@ window.__ModuleLoader__.load({
 
       return h('div', { style: padSm },
         h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 } },
-          h('button', { style: buttonStyle, onClick: onBack }, '← ' + t('backToList')),
+          h('button', { className: 'dshq-btn', style: buttonStyle, onClick: onBack }, '← ' + t('backToList')),
           h('span', { style: { flex: 1 } }),
           h('button', {
+            className: 'dshq-btn',
             style: Object.assign({}, buttonStyle, deleteArmed ? { color: '#d0453c', borderColor: '#d0453c' } : null),
             onClick: runDelete,
             title: t('deleteBtn'),
@@ -1396,9 +1338,12 @@ window.__ModuleLoader__.load({
       const [embUrl, setEmbUrl] = React.useState(() => initial.embUrl);
       const [embModel, setEmbModel] = React.useState(() => initial.embModel);
       const [embKey, setEmbKey] = React.useState(() => initial.embKey);
+      const [embProto, setEmbProto] = React.useState(() => initial.embProto);
+      const [nebPoints, setNebPoints] = React.useState(() => String(clampMaxPoints(initial.nebulaMaxPoints)));
       // Section-scoped status: { kind: 'ok'|'error'|'busy'|'saved', text }
       const [qStatus, setQStatus] = React.useState(null);
       const [eStatus, setEStatus] = React.useState(null);
+      const [nStatus, setNStatus] = React.useState(null);
       const statusColor = (s) => s === null ? undefined
         : s.kind === 'ok' || s.kind === 'saved' ? '#2e8b46'
         : s.kind === 'busy' ? 'var(--dsw-alias-label-tertiary)'
@@ -1429,18 +1374,30 @@ window.__ModuleLoader__.load({
           if (embProblem !== '') { setEStatus({ kind: 'error', text: embProblem.replace('Base URL', 'Embedding Base URL') }); return; }
           if (embModel.trim() === '') { setEStatus({ kind: 'error', text: '请填写 Embedding 模型名（或清空 URL 以停用）' }); return; }
         }
-        writeConfig(Object.assign(readConfig(), { embUrl, embModel, embKey }));
+        writeConfig(Object.assign(readConfig(), { embUrl, embModel, embKey, embProto }));
         setEStatus({ kind: 'saved', text: t('saved') });
       };
       const testEmb = async () => {
         if (embUrl.trim() === '' || embModel.trim() === '') { setEStatus({ kind: 'error', text: t('searchNeedsEmb') }); return; }
         setEStatus({ kind: 'busy', text: t('testing') });
         try {
-          const vector = await embedText({ embUrl, embModel, embKey }, '连接测试');
+          const vector = await embedText({ embUrl, embModel, embKey, embProto }, '连接测试');
           setEStatus({ kind: 'ok', text: t('testOk') + '（' + vector.length + ' 维）' });
         } catch (error) {
           setEStatus({ kind: 'error', text: t('testFail') + ': ' + (error && error.message ? error.message : String(error)) });
         }
+      };
+
+      // Nebula card: edits nebulaMaxPoints directly — the toolbar point
+      // limit reads this same field.
+      const saveNebula = () => {
+        const p = Number(nebPoints);
+        // No upper caps: whatever the user sets becomes the render limit.
+        const pOk = Number.isInteger(p) && p >= 1;
+        if (!pOk) { setNStatus({ kind: 'error', text: t('settingsNebulaRangeError') }); return; }
+        writeConfig(Object.assign(readConfig(), { nebulaMaxPoints: p }));
+        setNebPoints(String(p));
+        setNStatus({ kind: 'saved', text: t('saved') });
       };
 
       const sectionStyle = {
@@ -1449,8 +1406,8 @@ window.__ModuleLoader__.load({
         padding: '4px 14px 14px', marginTop: 14,
       };
       const actions = (status, onSave, onTest, testLabel) => h('div', { style: { display: 'flex', gap: 8, alignItems: 'center', marginTop: 16 } },
-        h('button', { style: buttonStyle, onClick: onSave }, t('save')),
-        h('button', { style: buttonStyle, onClick: onTest }, testLabel),
+        h('button', { className: 'dshq-btn', style: buttonStyle, onClick: onSave }, t('save')),
+        h('button', { className: 'dshq-btn', style: buttonStyle, onClick: onTest }, testLabel),
         status !== null ? h('span', { style: { fontSize: 12, color: statusColor(status) } }, status.text) : null);
 
       return h('div', { style: { padding: '4px 0', maxWidth: 520 } },
@@ -1462,22 +1419,34 @@ window.__ModuleLoader__.load({
         h('div', { style: sectionStyle },
           h('div', { style: { fontSize: 13, fontWeight: 600, margin: '10px 0 0' } }, t('embTitle')),
           h(Field, { label: t('embUrlLabel'), value: embUrl, onChange: setEmbUrl, placeholder: t('embUrlPlaceholder') }),
+          h(SelectField, { label: t('embProtoLabel'), value: embProto, onChange: setEmbProto },
+            h('option', { value: 'openai' }, t('embProtoOpenAI')),
+            h('option', { value: 'ollama' }, t('embProtoOllama')),
+            h('option', { value: 'ollama-legacy' }, t('embProtoOllamaLegacy'))),
           h(Field, { label: t('embModelLabel'), value: embModel, onChange: setEmbModel, placeholder: t('embModelPlaceholder') }),
           h(Field, { label: t('embKeyLabel'), value: embKey, onChange: setEmbKey, placeholder: t('embKeyPlaceholder'), type: 'password' }),
           actions(eStatus, saveEmb, testEmb, t('embTest'))),
+        h('div', { style: sectionStyle },
+          h('div', { style: { fontSize: 13, fontWeight: 600, margin: '10px 0 0' } }, t('settingsNebulaTitle')),
+          h(Field, { label: t('settingsNebulaPoints'), value: nebPoints, onChange: setNebPoints, placeholder: t('settingsNebulaPointsHint') }),
+          h('div', { style: { display: 'flex', gap: 8, alignItems: 'center', marginTop: 16 } },
+            h('button', { className: 'dshq-btn', style: buttonStyle, onClick: saveNebula }, t('save')),
+            nStatus !== null ? h('span', { style: { fontSize: 12, color: statusColor(nStatus) } }, nStatus.text) : null)),
         h('div', { style: noteStyle }, t('storageNote')));
     }
 
     // ------------------------------------------------------- nebula: views
     // Registered as a conversation.view entry: the session header gains a
     // 「星云」 tab next to 对话/轨迹, and this component owns the whole area.
-    function NebulaCanvas({ coords, colors, edges: edgesData, hitIds, selected, onPickRef, onAnchorRef }) {
+    function NebulaCanvas({ coords, colors, hitIds, selected, onPickRef }) {
       const ref = React.useRef(null);
       const engineRef = React.useRef(null);
       React.useEffect(() => {
         const canvas = ref.current;
-        const engine = createNebulaEngine(canvas, (i) => onPickRef.current(i),
-          (...args) => { if (onAnchorRef.current) onAnchorRef.current(args); });
+        // onAnchor (per-frame screen pos of the selected star) is unused now:
+        // the bubble anchors to the click coordinates from onPick instead.
+        const engine = createNebulaEngine(canvas,
+          (i, cx, cy) => onPickRef.current(i, cx, cy), null);
         engineRef.current = engine;
         const host = canvas.parentElement;
         const ro = new ResizeObserver(() => engine.resize());
@@ -1485,7 +1454,7 @@ window.__ModuleLoader__.load({
         engine.resize();
         return () => { ro.disconnect(); engine.detach(); engineRef.current = null; };
       }, []);
-      React.useEffect(() => { if (engineRef.current) engineRef.current.setData(coords, colors, edgesData); }, [coords, colors, edgesData]);
+      React.useEffect(() => { if (engineRef.current) engineRef.current.setData(coords, colors); }, [coords, colors]);
       React.useEffect(() => { if (engineRef.current) engineRef.current.setHits(hitIds); }, [hitIds]);
       React.useEffect(() => { if (engineRef.current) engineRef.current.setSelected(selected); }, [selected]);
       return h('canvas', {
@@ -1559,47 +1528,418 @@ window.__ModuleLoader__.load({
       }
     }
 
-    // ------------------------------------------------------- nebula: edges
-    // Faint "gossamer" links: each point connects to its K most aligned
-    // neighbours in the projected space; weaker alignment → fainter line.
-    // Full O(n·n) scan, chunked with tick() so big clouds don't freeze the
-    // UI while the scan runs.
-    async function buildEdges(coords, n, isCancelled) {
-      const K = 2, TH = 0.78, MAX_EDGES = 20000;
-      const CHUNK_ROWS = 256;
-      const norm = new Float32Array(n);
-      for (let i = 0; i < n; i++) {
-        const x = coords[i * 3], y = coords[i * 3 + 1], z = coords[i * 3 + 2];
-        norm[i] = Math.hypot(x, y, z) || 1;
-      }
-      const best = new Float32Array(K);
-      const bestJ = new Int32Array(K);
-      const edges = [];
-      for (let i = 0; i < n; i++) {
-        if ((i % CHUNK_ROWS) === 0) {
-          await tick();
-          if (isCancelled && isCancelled()) return null;
-        }
-        best.fill(-1); bestJ.fill(-1);
-        const ix = coords[i * 3] / norm[i], iy = coords[i * 3 + 1] / norm[i], iz = coords[i * 3 + 2] / norm[i];
-        for (let j = 0; j < n; j++) {
-          if (j === i) continue;
-          const s = ix * coords[j * 3] / norm[j] + iy * coords[j * 3 + 1] / norm[j] + iz * coords[j * 3 + 2] / norm[j];
-          // insertion into the tiny top-K list
-          if (s <= best[K - 1]) continue;
-          let slot = K - 1;
-          while (slot > 0 && best[slot - 1] < s) { best[slot] = best[slot - 1]; bestJ[slot] = bestJ[slot - 1]; slot--; }
-          best[slot] = s; bestJ[slot] = j;
-        }
-        for (let t = 0; t < K; t++) {
-          const j = bestJ[t], s = best[t];
-          if (j < 0 || s < TH || j < i) continue; // j<i keeps each pair once
-          edges.push({ i, j, alpha: Math.min(0.14, ((s - TH) / (1 - TH)) * 0.16 + 0.02) });
-          if (edges.length >= MAX_EDGES) return edges;
-        }
-      }
-      return edges;
+    // ---- Galaxy shape engine ----
+    // Metadata set (30 typical morphologies, researched from astronomy
+    // references): docs/galaxy-shapes.json is the documented source of this
+    // inlined list. Each entry: random per load, one galaxy per collection.
+    const GALAXY_SHAPES = [
+      { id: 'elliptical-e0', zh: '球状椭圆星系', kind: 'elliptical', params: { flatness: 0.05, bulge: 1.0, axisRatio: 1.0 } },
+      { id: 'elliptical-e4', zh: '中等扁率椭圆星系', kind: 'elliptical', params: { flatness: 0.5, bulge: 1.0, axisRatio: 0.62 } },
+      { id: 'elliptical-e7', zh: '扁平椭圆星系', kind: 'elliptical', params: { flatness: 0.9, bulge: 1.0, axisRatio: 0.32 } },
+      { id: 'dwarf-spheroidal', zh: '矮椭球星系', kind: 'elliptical', params: { flatness: 0.3, bulge: 0.55, axisRatio: 0.75 } },
+      { id: 'dwarf-elliptical', zh: '矮椭圆星系', kind: 'elliptical', params: { flatness: 0.4, bulge: 0.7, axisRatio: 0.7 } },
+      { id: 'lenticular-face', zh: '正面透镜状星系', kind: 'lenticular', params: { flatness: 0.35, bulge: 0.75, axisRatio: 0.95 } },
+      { id: 'lenticular-edge', zh: '侧向透镜状星系', kind: 'lenticular', params: { flatness: 0.92, bulge: 0.8, axisRatio: 0.3 } },
+      { id: 'sombrero', zh: '草帽星系型', kind: 'lenticular', params: { flatness: 0.95, bulge: 0.95, axisRatio: 0.28 } },
+      { id: 'spiral-sa', zh: '核球主导盘星系', kind: 'spiral', params: { arms: 2, tightness: 0.2, bulge: 0.9, flatness: 0.85, armWidth: 0.15 } },
+      { id: 'spiral-sb', zh: '宏象旋涡星系', kind: 'spiral', params: { arms: 2, tightness: 0.55, bulge: 0.45, flatness: 0.9, armWidth: 0.4 } },
+      { id: 'spiral-sc', zh: '松散旋涡星系', kind: 'spiral', params: { arms: 2, tightness: 0.9, bulge: 0.12, flatness: 0.9, armWidth: 0.55 } },
+      { id: 'spiral-flocculent', zh: '絮状旋涡星系', kind: 'spiral', params: { arms: 4, tightness: 0.65, bulge: 0.1, flatness: 0.9, armWidth: 0.3 } },
+      { id: 'spiral-multi-arm', zh: '多臂旋涡星系', kind: 'spiral', params: { arms: 3, tightness: 0.5, bulge: 0.25, flatness: 0.9, armWidth: 0.45 } },
+      { id: 'spiral-lsb', zh: '低表面亮度盘星系', kind: 'spiral', params: { arms: 2, tightness: 0.35, bulge: 0.05, flatness: 0.8, armWidth: 0.8 } },
+      { id: 'spiral-edge-on', zh: '侧向旋涡星系', kind: 'spiral', params: { arms: 2, tightness: 0.5, bulge: 0.55, flatness: 0.97, armWidth: 0.2 } },
+      { id: 'barred-sba', zh: '紧卷棒旋星系', kind: 'barred-spiral', params: { arms: 2, tightness: 0.2, bulge: 0.6, flatness: 0.9, armWidth: 0.25, barLength: 0.35, barWidth: 0.25 } },
+      { id: 'barred-sbb', zh: '经典棒旋星系', kind: 'barred-spiral', params: { arms: 2, tightness: 0.55, bulge: 0.35, flatness: 0.9, armWidth: 0.4, barLength: 0.55, barWidth: 0.2 } },
+      { id: 'barred-sbc', zh: '松散棒旋星系', kind: 'barred-spiral', params: { arms: 2, tightness: 0.85, bulge: 0.1, flatness: 0.9, armWidth: 0.5, barLength: 0.6, barWidth: 0.15 } },
+      { id: 'barred-ring', zh: '棒旋环状星系', kind: 'barred-spiral', params: { arms: 2, tightness: 0.45, bulge: 0.4, flatness: 0.9, armWidth: 0.35, barLength: 0.5, barWidth: 0.2 } },
+      { id: 'ring-hoag', zh: '核心环状星系', kind: 'ring', params: { ringRadius: 0.55, ringWidth: 0.25, bulge: 0.85, flatness: 0.9 } },
+      { id: 'ring-cartwheel', zh: '车轮星系', kind: 'ring', params: { ringRadius: 0.85, ringWidth: 0.18, bulge: 0.1, flatness: 0.85 } },
+      { id: 'irregular-lmc', zh: '矮不规则星系', kind: 'irregular', params: { lumps: 4, spread: 0.5, flatness: 0.55 } },
+      { id: 'irregular-peculiar', zh: '特殊不规则星系', kind: 'irregular', params: { lumps: 6, spread: 0.8, flatness: 0.3 } },
+      { id: 'irregular-hi-cloud', zh: '氢云不规则星系', kind: 'irregular', params: { lumps: 3, spread: 0.9, flatness: 0.2 } },
+      { id: 'clumpy-starburst', zh: '团块状星暴星系', kind: 'clumpy', params: { clumps: 8, spread: 0.7 } },
+      { id: 'clumpy-blue-dwarf', zh: '蓝致密矮星系', kind: 'clumpy', params: { clumps: 4, spread: 0.35 } },
+      { id: 'filament-tadpole', zh: '蝌蚪星系', kind: 'filament', params: { bends: 1, thickness: 0.25 } },
+      { id: 'filament-tidal', zh: '双潮汐尾星系', kind: 'filament', params: { bends: 2, thickness: 0.35 } },
+      { id: 'double-core-antennae', zh: '触须星系（并合双核）', kind: 'double-core', params: { separation: 0.45, bridge: 0.6 } },
+      { id: 'double-core-merger', zh: '晚期并合双核星系', kind: 'double-core', params: { separation: 0.15, bridge: 0.9 } },
+    ];
+
+    function mulberry32(seed) {
+      let a = seed >>> 0;
+      return function () {
+        a = (a + 0x6D2B79F5) | 0;
+        let t = Math.imul(a ^ (a >>> 15), 1 | a);
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+      };
     }
+    function hashStr(s) {
+      let h = 2166136261;
+      for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); }
+      return h >>> 0;
+    }
+
+    // galaxy-samplers.js — 星系形状 3D 点采样器（零依赖，纯 JS，ESM）
+    // 集成方：把本文件顶层代码复制进无模块 IIFE 即可使用 GALAXY_KIND_SAMPLERS。
+    // 采样器签名：sampler(params, n, rand) -> Float32Array(n*3)，坐标尺度约 [-1,1]。
+
+    const clamp01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
+    const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
+
+    // 标准正态（Box-Muller），只依赖传入 rand
+    function gauss(rand) {
+      let u = 0, v = 0;
+      while (u <= 1e-12) u = rand();
+      while (v <= 1e-12) v = rand();
+      return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v);
+    }
+
+    // 指数分布：盘面径向密度 exp(-r/rl)，用逆变换法
+    function expRadius(rand, scale) {
+      const u = clamp01(rand());
+      return -Math.log(1 - u * 0.995) * scale;
+    }
+
+    // 高斯核球：核球/团块，中心密度最高
+    function gaussianBall(rand, rx, ry, rz) {
+      return [gauss(rand) * rx, gauss(rand) * ry, gauss(rand) * rz];
+    }
+
+    function bulgePoint(rand, bulge, flat) {
+      const r = gaussianBall(rand, 0.22 + bulge * 0.5, (0.2 + bulge * 0.42) * flat, 0.22 + bulge * 0.5);
+      return r;
+    }
+
+    // 通用：盘 + 核球混合采样；bulgeFrac 是核球点占比
+    function diskPlusBulge(n, rand, opts) {
+      const out = new Float32Array(n * 3);
+      const bulgeFrac = clamp01(opts.bulge);
+      for (let i = 0; i < n; i++) {
+        let x, y, z;
+        if (rand() < bulgeFrac) {
+          [x, y, z] = bulgePoint(rand, bulgeFrac, opts.flat);
+        } else {
+          const r = expRadius(rand, 0.55 + (1 - opts.flat) * 0.35);
+          const th = rand() * Math.PI * 2;
+          x = Math.cos(th) * r;
+          z = Math.sin(th) * r;
+          y = gauss(rand) * 0.06 * (1 - opts.flat) + gauss(rand) * 0.04;
+          // 边缘略厚
+          y *= 1 + r * 1.2;
+        }
+        out[i * 3] = x; out[i * 3 + 1] = y; out[i * 3 + 2] = z;
+      }
+      return out;
+    }
+
+    function ellipseAxis(rand, axisRatio) {
+      return axisRatio; // x 方向半径比例（axisRatio<1 时为扁长椭球）
+    }
+
+    const GALAXY_KIND_SAMPLERS = {
+      elliptical(params, n, rand) {
+        const p = params || {};
+        const flatness = clamp01(p.flatness ?? 0.5);
+        const bulge = clamp01(p.bulge ?? 0.4);
+        const axisRatio = clamp(p.axisRatio ?? 1, 0.3, 1);
+        const out = diskPlusBulge(n, rand, { bulge: 0.25 + bulge * 0.55, flat: clamp01(1 - flatness * 0.9) });
+        // 椭球化：按半径方向收缩 x，整体压扁
+        for (let i = 0; i < n; i++) {
+          const o = i * 3;
+          out[o] *= axisRatio;
+          out[o + 1] *= 1 - flatness * 0.75;
+          out[o + 2] *= 1 - flatness * 0.75;
+        }
+        for (let i = 0; i < n * 3; i++) out[i] *= 0.62; // 归一化：3σ 尾巴收进 [-1,1]
+        return out;
+      },
+
+      lenticular(params, n, rand) {
+        const p = params || {};
+        const flatness = clamp01(p.flatness ?? 0.7);
+        const bulge = clamp01(p.bulge ?? 0.7);
+        const axisRatio = clamp(p.axisRatio ?? 1, 0.3, 1);
+        // 大核球（占比高）+ 很薄的盘
+        const bulgeFrac = 0.4 + bulge * 0.35;
+        const out = new Float32Array(n * 3);
+        for (let i = 0; i < n; i++) {
+          let x, y, z;
+          if (rand() < bulgeFrac) {
+            [x, y, z] = bulgePoint(rand, bulgeFrac, 1);
+            y *= 1 - flatness * 0.55; // 核球也被压扁
+          } else {
+            const r = expRadius(rand, 0.6);
+            const th = rand() * Math.PI * 2;
+            x = Math.cos(th) * r;
+            z = Math.sin(th) * r;
+            y = gauss(rand) * 0.03 * (1 - flatness * 0.7);
+          }
+          const o = i * 3;
+          out[o] = x * axisRatio;
+          out[o + 1] = y * (1 - flatness * 0.8);
+          out[o + 2] = z * axisRatio;
+        }
+        return out;
+      },
+
+      spiral(params, n, rand) {
+        const p = params || {};
+        const arms = Math.round(clamp(p.arms ?? 2, 2, 4));
+        const tightness = clamp01(p.tightness ?? 0.5);
+        const bulge = clamp01(p.bulge ?? 0.35);
+        const flatness = clamp01(p.flatness ?? 0.8);
+        const armWidth = clamp01(p.armWidth ?? 0.35);
+        const B = 3.2 + (1 - tightness) * 4.5; // 对数螺旋卷紧系数
+        const out = new Float32Array(n * 3);
+        for (let i = 0; i < n; i++) {
+          let x, y, z;
+          if (rand() < bulge) {
+            [x, y, z] = bulgePoint(rand, bulge, clamp01(flatness * 0.5 + 0.3));
+          } else {
+            // 70% 落在旋臂上，30% 盘面背景
+            if (rand() < 0.72) {
+              const arm = Math.floor(rand() * arms);
+              const t = Math.pow(rand(), 0.65); // 内密外疏
+              const r = 0.18 + t * 0.85;
+              const th = Math.log(r / 0.15 + 1) * B + (arm * Math.PI * 2) / arms;
+              const w = gauss(rand) * (0.04 + armWidth * 0.16) * (0.6 + r);
+              x = Math.cos(th) * r + Math.cos(th + Math.PI / 2) * w;
+              z = Math.sin(th) * r + Math.sin(th + Math.PI / 2) * w;
+            } else {
+              const r = expRadius(rand, 0.5);
+              const th = rand() * Math.PI * 2;
+              x = Math.cos(th) * r;
+              z = Math.sin(th) * r;
+            }
+            y = gauss(rand) * 0.05 * (1 - flatness * 0.8);
+          }
+          const o = i * 3;
+          out[o] = x; out[o + 1] = y; out[o + 2] = z;
+        }
+        return out;
+      },
+
+      "barred-spiral"(params, n, rand) {
+        const p = params || {};
+        const arms = Math.round(clamp(p.arms ?? 2, 2, 4));
+        const tightness = clamp01(p.tightness ?? 0.5);
+        const bulge = clamp01(p.bulge ?? 0.3);
+        const flatness = clamp01(p.flatness ?? 0.8);
+        const armWidth = clamp01(p.armWidth ?? 0.35);
+        const barLength = clamp01(p.barLength ?? 0.5);
+        const barWidth = clamp01(p.barWidth ?? 0.3);
+        const B = 3.2 + (1 - tightness) * 4.5;
+        const halfBar = 0.25 + barLength * 0.5;
+        const out = new Float32Array(n * 3);
+        const bulgeFrac = bulge * 0.45;
+        for (let i = 0; i < n; i++) {
+          let x, y, z;
+          if (rand() < bulgeFrac) {
+            [x, y, z] = bulgePoint(rand, bulgeFrac, clamp01(flatness * 0.5 + 0.3));
+            // 核球略压向棒方向
+            x *= 1 + barLength * 0.5;
+          } else {
+            const pick = rand();
+            if (pick < 0.28) {
+              // 中央棒：两端最亮 —— 双峰均匀段
+              const end = rand() < 0.5 ? 1 : -1;
+              const along = end * (0.18 + rand() * (halfBar - 0.18)) * (Math.pow(rand(), 0.5) * 0.4 + 0.6);
+              x = along;
+              z = gauss(rand) * (0.03 + barWidth * 0.12);
+              y = gauss(rand) * 0.04 * (1 - flatness * 0.8);
+            } else {
+              // 旋臂从棒端起旋
+              const arm = Math.floor(rand() * arms);
+              const t = rand();
+              const r = halfBar + t * 0.8;
+              const th = Math.log(r / halfBar + 0.2) * B + (arm * Math.PI * 2) / arms;
+              const w = gauss(rand) * (0.03 + armWidth * 0.14) * (0.5 + t * 0.9);
+              const sx = Math.cos(th + Math.PI / 2) * w, sz = Math.sin(th + Math.PI / 2) * w;
+              x = Math.cos(th) * r + sx;
+              z = Math.sin(th) * r + sz;
+              y = gauss(rand) * 0.05 * (1 - flatness * 0.8);
+            }
+          }
+          const o = i * 3;
+          out[o] = x; out[o + 1] = y; out[o + 2] = z;
+        }
+        return out;
+      },
+
+      ring(params, n, rand) {
+        const p = params || {};
+        const ringRadius = clamp01(p.ringRadius ?? 0.7);
+        const ringWidth = clamp01(p.ringWidth ?? 0.25);
+        const bulge = clamp01(p.bulge ?? 0.1);
+        const flatness = clamp01(p.flatness ?? 0.9);
+        const R = 0.45 + ringRadius * 0.55;
+        const out = new Float32Array(n * 3);
+        const bulgeFrac = bulge * 0.25;
+        for (let i = 0; i < n; i++) {
+          let x, y, z;
+          if (rand() < bulgeFrac) {
+            [x, y, z] = bulgePoint(rand, bulgeFrac, 1);
+          } else {
+            const th = rand() * Math.PI * 2;
+            // 环向密度高斯分布（内缘略陡）
+            const dr = gauss(rand) * (0.03 + ringWidth * 0.22);
+            const r = R + dr;
+            x = Math.cos(th) * r;
+            z = Math.sin(th) * r;
+            y = gauss(rand) * 0.05 * (1 - flatness * 0.85);
+            // 环上小团块感：局部聚集
+            if (rand() < 0.15) {
+              const c = Math.floor(rand() * 8) * (Math.PI * 2 / 8);
+              x = Math.cos(c + gauss(rand) * 0.2) * r;
+              z = Math.sin(c + gauss(rand) * 0.2) * r;
+            }
+          }
+          const o = i * 3;
+          out[o] = x; out[o + 1] = y; out[o + 2] = z;
+        }
+        return out;
+      },
+
+      irregular(params, n, rand) {
+        const p = params || {};
+        const lumps = Math.round(clamp(p.lumps ?? 4, 2, 8));
+        const spread = clamp01(p.spread ?? 0.5);
+        const flatness = clamp01(p.flatness ?? 0.6);
+        // 固定一批团块中心，点按权重分配到各团块（大团块更多点）
+        const centers = [];
+        for (let k = 0; k < lumps; k++) {
+          const th = rand() * Math.PI * 2;
+          const ph = Math.acos(rand() * 2 - 1);
+          const r = (0.15 + rand() * 0.6) * (0.6 + spread * 0.8);
+          centers.push({
+            x: Math.sin(ph) * Math.cos(th) * r,
+            y: Math.cos(ph) * r * (1 - flatness * 0.6),
+            z: Math.sin(ph) * Math.sin(th) * r,
+            s: 0.1 + rand() * 0.22,
+            w: 0.4 + rand(),
+          });
+        }
+        const totalW = centers.reduce((a, c) => a + c.w, 0);
+        const out = new Float32Array(n * 3);
+        for (let i = 0; i < n; i++) {
+          let pick = rand() * totalW, c = centers[0];
+          for (const cc of centers) { pick -= cc.w; if (pick <= 0) { c = cc; break; } }
+          out[i * 3] = c.x + gauss(rand) * c.s;
+          out[i * 3 + 1] = c.y + gauss(rand) * c.s * 0.8;
+          out[i * 3 + 2] = c.z + gauss(rand) * c.s;
+        }
+        return out;
+      },
+
+      filament(params, n, rand) {
+        const p = params || {};
+        const bends = Math.round(clamp(p.bends ?? 2, 1, 4));
+        const thickness = clamp01(p.thickness ?? 0.25);
+        // 一条三次样条式的弯曲曲线（固定控制点），点沿线分布 + 高斯厚度
+        const ctrl = [];
+        const nSeg = bends + 1;
+        for (let k = 0; k <= nSeg; k++) {
+          const t = k / nSeg;
+          ctrl.push({
+            x: (t - 0.5) * 2.0,
+            y: (t - 0.5) * 0.5 + gauss(rand) * 0.35,
+            z: Math.sin(t * Math.PI * bends * 0.9 + rand() * 0.4) * (0.35 + 0.4 * (1 - Math.abs(t - 0.5) * 2)),
+          });
+        }
+        const th = 0.015 + thickness * 0.12;
+        const out = new Float32Array(n * 3);
+        // Catmull-Rom 采样
+        const pointAt = (u) => {
+          const seg = Math.min(nSeg - 1, Math.floor(u * nSeg));
+          const f = u * nSeg - seg;
+          const p0 = ctrl[Math.max(0, seg - 1)], p1 = ctrl[seg], p2 = ctrl[Math.min(nSeg, seg + 1)], p3 = ctrl[Math.min(nSeg, seg + 2)];
+          const f2 = f * f, f3 = f2 * f;
+          const cr = (a, b, c, d) =>
+            0.5 * ((2 * b) + (-a + c) * f + (2 * a - 5 * b + 4 * c - d) * f2 + (-a + 3 * b - 3 * c + d) * f3);
+          return [cr(p0.x, p1.x, p2.x, p3.x), cr(p0.y, p1.y, p2.y, p3.y), cr(p0.z, p1.z, p2.z, p3.z)];
+        };
+        for (let i = 0; i < n; i++) {
+          const [cx, cy, cz] = pointAt(clamp01(rand()));
+          out[i * 3] = cx + gauss(rand) * th;
+          out[i * 3 + 1] = cy + gauss(rand) * th;
+          out[i * 3 + 2] = cz + gauss(rand) * th;
+        }
+        return out;
+      },
+
+      clumpy(params, n, rand) {
+        const p = params || {};
+        const clumps = Math.round(clamp(p.clumps ?? 6, 3, 12));
+        const spread = clamp01(p.spread ?? 0.5);
+        const centers = [];
+        for (let k = 0; k < clumps; k++) {
+          const th = rand() * Math.PI * 2;
+          const ph = Math.acos(rand() * 2 - 1);
+          const r = (0.15 + rand() * 0.75) * (0.6 + spread * 0.7);
+          centers.push({
+            x: Math.sin(ph) * Math.cos(th) * r,
+            y: Math.cos(ph) * r * 0.7,
+            z: Math.sin(ph) * Math.sin(th) * r,
+            s: 0.045 + rand() * 0.09,
+            w: 0.5 + rand(),
+          });
+        }
+        const totalW = centers.reduce((a, c) => a + c.w, 0);
+        const out = new Float32Array(n * 3);
+        for (let i = 0; i < n; i++) {
+          let pick = rand() * totalW, c = centers[0];
+          for (const cc of centers) { pick -= cc.w; if (pick <= 0) { c = cc; break; } }
+          out[i * 3] = c.x + gauss(rand) * c.s;
+          out[i * 3 + 1] = c.y + gauss(rand) * c.s;
+          out[i * 3 + 2] = c.z + gauss(rand) * c.s;
+        }
+        return out;
+      },
+
+      "double-core"(params, n, rand) {
+        const p = params || {};
+        const separation = clamp01(p.separation ?? 0.5);
+        const bridge = clamp01(p.bridge ?? 0.5);
+        const sep = 0.35 + separation * 0.75;
+        const out = new Float32Array(n * 3);
+        const bridgeFrac = bridge * 0.3;
+        for (let i = 0; i < n; i++) {
+          let x, y, z;
+          if (rand() < bridgeFrac) {
+            // 桥接：沿两核连线的细长分布，中段略细（沙漏形由高斯自然形成）
+            const t = rand();
+            const bx = (t - 0.5) * 2 * sep;
+            const sag = Math.sin(t * Math.PI) * 0.1; // 中段略向一侧弯
+            x = bx + gauss(rand) * (0.02 + bridge * 0.05);
+            y = gauss(rand) * (0.03 + bridge * 0.04) + sag * 0.3;
+            z = gauss(rand) * (0.02 + bridge * 0.05);
+          } else {
+            // 两核：各占一半，各自高斯核 + 小盘
+            const side = rand() < 0.5 ? -1 : 1;
+            if (rand() < 0.7) {
+              [x, y, z] = gaussianBall(rand, 0.16, 0.13, 0.16);
+            } else {
+              const r = expRadius(rand, 0.28);
+              const th = rand() * Math.PI * 2;
+              x = Math.cos(th) * r;
+              z = Math.sin(th) * r;
+              y = gauss(rand) * 0.05;
+            }
+            x += side * sep;
+          }
+          const o = i * 3;
+          out[o] = x; out[o + 1] = y; out[o + 2] = z;
+        }
+        return out;
+      },
+    };
+
+    // Node 测试导出（复制进 <script> 环境时删掉这一行即可）
+    if (typeof module !== "undefined" && module.exports) {
+      module.exports = { GALAXY_KIND_SAMPLERS };
+    }
+
 
     function NebulaView({ t }) {
       const [config, setConfig] = React.useState(readConfig);
@@ -1625,8 +1965,9 @@ window.__ModuleLoader__.load({
       const [searching, setSearching] = React.useState(false);
       const [searchError, setSearchError] = React.useState(null);
       const [hitIds, setHitIds] = React.useState(null); // Set<number> of indices
-      const [limit, setLimit] = React.useState(() => clampMaxPoints(config.nebulaMaxPoints));
-      const [limitText, setLimitText] = React.useState(() => String(clampMaxPoints(config.nebulaMaxPoints)));
+      const [limit, setLimit] = React.useState(() => Math.min(clampMaxPoints(config.nebulaPoints), clampMaxPoints(config.nebulaMaxPoints)));
+      const [limitText, setLimitText] = React.useState(() => String(Math.min(clampMaxPoints(config.nebulaPoints), clampMaxPoints(config.nebulaMaxPoints))));
+      const [shapeId, setShapeId] = React.useState(() => readConfig().nebulaShape || 'barred-sbb');
       const [selectedPayload, setSelectedPayload] = React.useState(null);
       const [payloadLoading, setPayloadLoading] = React.useState(false);
 
@@ -1635,6 +1976,18 @@ window.__ModuleLoader__.load({
         window.addEventListener(STORE_KEY, refresh);
         return () => window.removeEventListener(STORE_KEY, refresh);
       }, []);
+
+      // Settings-card edits of nebulaMaxPoints must reach the toolbar's live
+      // `limit` state (the load callback captures it), not just after a page
+      // refresh. Edge limit is read fresh at build time, so it needs no sync.
+      // Sync the toolbar's per-load amount when the quota (settings) or the
+      // persisted per-load amount changes; the effective limit is always
+      // min(per-load amount, quota).
+      React.useEffect(() => {
+        const v = Math.min(clampMaxPoints(config.nebulaPoints), clampMaxPoints(config.nebulaMaxPoints));
+        setLimit(v);
+        setLimitText(String(v));
+      }, [config.nebulaMaxPoints, config.nebulaPoints]);
 
       // Keep nebulaNotify pointing at the live view instance on every render,
       // so a load that started before a remount still drives this view's state.
@@ -1665,53 +2018,60 @@ window.__ModuleLoader__.load({
         uPhase('loading'); uProgress(0); uStreaming(true); uError(null);
         setData(null); setSelected(-1); setHitIds(null); setSearchError(null);
         setSelectedPayload(null); setPayloadLoading(false);
+        const requested = limit; // toolbar per-load amount (state snapshot)
         try {
-          let layout = null;
-          // Streamed rendering: after each page, incrementally project the
-          // newly arrived points with a basis learned from the first pages,
-          // so stars appear while the rest is still downloading. Edges are
-          // built once, at the end.
-          let raw = null, rawN = 0, maxAbs = 0, scale = 0;
+          // Effective per-load limit = toolbar amount clamped by the quota
+          // (settings page). Quota is the max the user allows; the toolbar
+          // picks how much this load actually fetches.
+          const limit = Math.min(requested, clampMaxPoints(readConfig().nebulaMaxPoints));
+          // Preflight: fail fast on limits that cannot possibly fit in client
+          // memory (each point's 1024-dim vector is ~10KB as JSON) instead of
+          // fetching pages for minutes and then dying on allocation.
+          if (limit > 500000) {
+            throw new Error('点数上限 ' + limit + ' 过大：每颗星的向量数据约 10KB，总量远超浏览器内存，无法完成加载。建议 ≤ 200000');
+          }
+          // One galaxy for the whole selection, shape drawn randomly from the
+          // metadata set. Shape-directed rendering from the very first chunk:
+          // every newly arrived batch is sampled from the same shape (fixed
+          // scale, no reflow), so stars land on the galaxy as they stream in.
+          const galaxyRand = mulberry32((Date.now() ^ hashStr(names.join('|') + limit)) >>> 0);
+          const pref = readConfig().nebulaShape || 'barred-sbb';
+          const shape = pref !== 'random' && GALAXY_SHAPES.some((s) => s.id === pref)
+            ? GALAXY_SHAPES.find((s) => s.id === pref)
+            : GALAXY_SHAPES[Math.floor(galaxyRand() * GALAXY_SHAPES.length)];
+          const sampler = GALAXY_KIND_SAMPLERS[shape.kind] || GALAXY_KIND_SAMPLERS.elliptical;
+          const shapeOf = {};
+          for (const cn of names) shapeOf[cn] = shape.zh;
           let lastCoords = null, lastColors = null;
+          const gRaw = new Float32Array(limit * 3);
+          let rawN = 0;
           const projectChunk = async (pts) => {
-            // Learn the projection basis only from a decent sample: with the
-            // first tiny collection (e.g. 18 points in 1024 dims) the
-            // covariance is near-singular and PC2/PC3 come out as noise,
-            // collapsing the whole cloud onto a line. Small collections still
-            // render at the end via computeLayout.
-            if (!layout && pts.length >= 160) layout = await computeBasis(pts);
-            if (!layout) return;
-            if (cancelled()) return;
-            if (raw === null) raw = new Float32Array(limit * 3);
-            const { basis, mean } = layout;
-            const dim = mean.length;
-            for (let s = rawN; s < pts.length; s++) {
-              const v = vectorOf(pts[s]);
-              let a = 0, bb = 0, cc = 0;
-              for (let i = 0; i < dim; i++) {
-                const d = v[i] - mean[i];
-                a += d * basis[0][i]; bb += d * basis[1][i]; cc += d * basis[2][i];
+            try {
+              if (cancelled()) return;
+              const m = pts.length - rawN;
+              if (m <= 0) return;
+              const pos = sampler(shape.params, m, galaxyRand);
+              for (let r = 0; r < m; r++) {
+                gRaw[(rawN + r) * 3] = pos[r * 3];
+                gRaw[(rawN + r) * 3 + 1] = pos[r * 3 + 1];
+                gRaw[(rawN + r) * 3 + 2] = pos[r * 3 + 2];
               }
-              raw[s * 3] = a; raw[s * 3 + 1] = bb; raw[s * 3 + 2] = cc;
-              maxAbs = Math.max(maxAbs, Math.abs(a), Math.abs(bb), Math.abs(cc));
+              rawN = pts.length;
+              const coords = new Float32Array(rawN * 3);
+              for (let i = 0; i < coords.length; i++) coords[i] = gRaw[i];
+              const k = Math.max(3, Math.min(NEBULA_PALETTE.length, Math.round(Math.sqrt(rawN / 3)) + 2));
+              const labels = kmeansAssign(coords, rawN, k);
+              const colors = makeStarColors(labels, rawN, k);
+              lastCoords = coords; lastColors = colors;
+              uProgress(rawN);
+              commit({ points: pts, truncated: false, coords, colors, collOf, shapeOf });
+              uPhase('ready');
+            } catch (err) {
+              // Surface streaming failures on-screen instead of dying silently.
+              uStreaming(false);
+              uError('渲染分块失败：' + ((err && err.message) || String(err)));
+              uPhase('idle');
             }
-            rawN = pts.length;
-            // Freeze the scale on the first rendered frame; re-fit only when
-            // the cloud outgrows it by >25%, so stars don't visibly collapse
-            // toward the center on every page.
-            if (scale === 0) scale = maxAbs;
-            else if (maxAbs > scale * 1.25) scale = maxAbs;
-            const coords = new Float32Array(rawN * 3);
-            const inv = scale > 0 ? 1 / scale : 0;
-            for (let i = 0; i < coords.length; i++) coords[i] = raw[i] * inv;
-            const k = Math.max(3, Math.min(NEBULA_PALETTE.length, Math.round(Math.sqrt(rawN / 3)) + 2));
-            const labels = kmeansAssign(coords, rawN, k);
-            const colors = makeStarColors(labels, rawN, k);
-            lastCoords = coords; lastColors = colors;
-            if (rawN < 256) return; // too few stars: wait for a real cloud
-            uProgress(rawN);
-            commit({ points: pts, truncated: false, coords, colors, edges: null, collOf });
-            uPhase('ready');
           };
           // Multi-collection: fetch each selected collection sequentially,
           // appending into one shared points array. collOf tracks each point's
@@ -1730,11 +2090,28 @@ window.__ModuleLoader__.load({
             }));
             if (cancelled()) return;
             const total = counts.reduce((a, b) => a + b, 0);
+            // Guarantee each selected collection a minimum budget so its
+            // galaxy has enough stars for the shape to read — but the TOTAL
+            // must never exceed the quota, so after the min-budget pass the
+            // budgets are rescaled to sum exactly to `limit`.
+            const MIN_BUDGET = 128;
             budgets = total > 0
-              ? counts.map((c) => (c > 0 ? Math.max(1, Math.round(limit * c / total)) : 0))
+              ? counts.map((c) => (c > 0 ? Math.max(Math.min(MIN_BUDGET, c), Math.round(limit * c / total)) : 0))
               : null;
+            if (budgets) {
+              const sum = budgets.reduce((a, b) => a + b, 0);
+              if (sum > limit && sum > 0) {
+                let acc = 0;
+                budgets = budgets.map((b, i) => {
+                  let v;
+                  if (i === budgets.length - 1) v = Math.max(0, limit - acc);
+                  else { v = Math.min(b, Math.floor(limit * b / sum)); acc += v; }
+                  return v;
+                });
+              }
+            }
           } catch { budgets = null; }
-          if (!budgets) budgets = names.map(() => Math.max(64, Math.floor(limit / names.length)));
+          if (!budgets) budgets = names.map(() => Math.max(1, Math.floor(limit / names.length)));
           for (let bi = 0; bi < names.length; bi++) {
             const cn = names[bi];
             const per = budgets[bi];
@@ -1784,18 +2161,10 @@ window.__ModuleLoader__.load({
           }
           uPhase('computing');
           await tick();
-          // Final projection: with a streamed basis, reuse the last chunk's
-          // projection (already covers every point); small collections
-          // compute a fresh layout from everything.
-          const coords = layout ? lastCoords : await computeLayout(points);
-          const k = Math.max(3, Math.min(NEBULA_PALETTE.length, Math.round(Math.sqrt(points.length / 3)) + 2));
-          const labels = kmeansAssign(coords, points.length, k);
-          const colors = makeStarColors(labels, points.length, k);
-          commit({ points, truncated, coords, colors, edges: null, collOf });
+          // Final layout = the streamed galaxy positions; nothing re-flows.
+          const coords = lastCoords;
+          commit({ points, truncated, coords, colors: lastColors, collOf, shapeOf });
           uPhase('ready');
-          const edges = await buildEdges(coords, points.length, cancelled);
-          if (cancelled() || !edges) return;
-          commit({ points, truncated, coords, colors, edges, collOf });
         } catch (e) {
           if (cancelled()) return;
           uStreaming(false);
@@ -1805,11 +2174,14 @@ window.__ModuleLoader__.load({
       }, [config.baseUrl, config.token, limit]);
 
       const commitLimit = () => {
-        const v = clampMaxPoints(Number(limitText));
+        // Toolbar value = per-load amount; it cannot exceed the quota set on
+        // the settings page.
+        const quota = clampMaxPoints(readConfig().nebulaMaxPoints);
+        const v = Math.min(clampMaxPoints(Number(limitText)), quota);
         setLimitText(String(v));
         if (v === limit) return;
         setLimit(v);
-        writeConfig(Object.assign(readConfig(), { nebulaMaxPoints: v }));
+        writeConfig(Object.assign(readConfig(), { nebulaPoints: v }));
         if (sel.length !== 0) loadCollection(sel);
       };
 
@@ -1887,7 +2259,14 @@ window.__ModuleLoader__.load({
       };
 
       const pickRef = React.useRef(() => {});
-      pickRef.current = (i) => setSelected(i === -1 ? -1 : (selected === i ? -1 : i));
+      pickRef.current = (i, cx, cy) => {
+        if (i === -1 || i === selected) { setSelected(-1); return; }
+        setSelected(i);
+        // Anchor the bubble to the CLICK position (canvas-space CSS px). The
+        // old per-frame anchor reporting could land stale/wrong values, which
+        // flung the bubble to the canvas edge right after appearing.
+        if (typeof cx === 'number' && typeof cy === 'number') setAnchor({ x: cx, y: cy });
+      };
 
       // Floating detail bubble: anchored to the selected point's screen
       // position, popping to the side with more room. The header drags the
@@ -1898,30 +2277,26 @@ window.__ModuleLoader__.load({
       const bubbleSizeRef = React.useRef(bubbleSize);
       bubbleSizeRef.current = bubbleSize;
       const [bubbleOffset, setBubbleOffset] = React.useState({ x: 0, y: 0 });
-      const [anchor, setAnchor] = React.useState(null); // {x, y} in CSS px
-      const anchorRef = React.useRef(() => {});
-      const prevAnchorRef = React.useRef(null);
-      anchorRef.current = (pos) => {
-        if (!pos) {
-          if (prevAnchorRef.current !== null) { prevAnchorRef.current = null; setAnchor(null); }
-          return;
-        }
-        const hw = pos[2] || 800, hh = pos[3] || 500;
-        const bw = bubbleSizeRef.current.w, bh = bubbleSizeRef.current.h;
-        // Hug the star: default to its right, flip left only when the bubble
-        // would overflow the canvas edge (the old "opposite half" rule flung
-        // the bubble across a wide canvas).
-        let nx = pos[0] + 14;
-        if (nx + bw > hw - 8) nx = Math.max(8, pos[0] - 14 - bw);
-        let ny = pos[1] + 14;
-        if (ny + bh > hh - 8) ny = Math.max(8, pos[1] - 14 - bh);
-        const next = { x: nx, y: ny };
-        const prev = prevAnchorRef.current;
-        if (!prev || Math.abs(prev.x - next.x) > 0.5 || Math.abs(prev.y - next.y) > 0.5) {
-          prevAnchorRef.current = next;
-          setAnchor(next);
-        }
-      };
+      // Anchor = the click position (canvas-space CSS px), set once per pick.
+      const [anchor, setAnchor] = React.useState(null);
+      React.useEffect(() => { if (selected === -1) setAnchor(null); }, [selected]);
+
+      // Canvas wrap size, observed so the bubble can be clamped inside the
+      // view at render time (no reliance on the engine's per-frame rect).
+      const stageRef = React.useRef(null);
+      const [stageSize, setStageSize] = React.useState({ w: 0, h: 0 });
+      React.useEffect(() => {
+        const el = stageRef.current;
+        if (!el || typeof ResizeObserver === 'undefined') return;
+        const ro = new ResizeObserver(() => {
+          const r = el.getBoundingClientRect();
+          setStageSize({ w: r.width, h: r.height });
+        });
+        ro.observe(el);
+        const r0 = el.getBoundingClientRect();
+        setStageSize({ w: r0.width, h: r0.height });
+        return () => ro.disconnect();
+      }, []);
 
       const selectedPoint = data && data.points && selected >= 0 && selected < data.points.length
         ? data.points[selected] : null;
@@ -2001,7 +2376,7 @@ window.__ModuleLoader__.load({
                 }, on ? '✓' : null),
                 h('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis' } }, n));
             })) : null),
-        h('button', { style: Object.assign({}, buttonStyle, { padding: '5px 10px' }), onClick: () => loadCollection(sel) }, t('nebulaLoad')),
+        h('button', { className: 'dshq-btn', style: Object.assign({}, buttonStyle, { padding: '5px 10px' }), onClick: () => loadCollection(sel) }, t('nebulaLoad')),
         h('label', { style: { display: 'flex', alignItems: 'center', gap: 4 } },
           h('span', { style: { fontSize: 11, color: 'var(--dsw-alias-label-tertiary)' } }, t('nebulaLimitLabel')),
           h('input', {
@@ -2012,6 +2387,20 @@ window.__ModuleLoader__.load({
             onKeyDown: (e) => { if (e.key === 'Enter') commitLimit(); },
             onBlur: commitLimit,
           })),
+        h('label', { style: { display: 'flex', alignItems: 'center', gap: 4 } },
+          h('span', { style: { fontSize: 11, color: 'var(--dsw-alias-label-tertiary)' } }, t('nebulaShapeLabel')),
+          h('select', {
+            style: Object.assign({}, inputStyle, { width: 170, padding: '4px 6px', fontSize: 12 }),
+            value: shapeId,
+            title: t('nebulaShapeLabel'),
+            onChange: (e) => {
+              const v = e.target.value;
+              setShapeId(v);
+              writeConfig(Object.assign(readConfig(), { nebulaShape: v }));
+              if (sel.length > 0) loadCollection(sel); // re-render with the chosen shape
+            },
+          },
+            GALAXY_SHAPES.map((s) => h('option', { key: s.id, value: s.id }, s.zh)))),
         h('span', { style: { flex: 1 } }),
         h('input', {
           style: Object.assign({}, inputStyle, { width: 240, padding: '5px 8px', fontSize: 12 }),
@@ -2020,6 +2409,7 @@ window.__ModuleLoader__.load({
           onKeyDown: (e) => { if (e.key === 'Enter') runSearch(); },
         }),
         h('button', {
+          className: 'dshq-btn',
           style: Object.assign({}, buttonStyle, { padding: '5px 10px' }), onClick: runSearch,
         }, searching ? t('searching') : t('searchGo')));
 
@@ -2062,10 +2452,17 @@ window.__ModuleLoader__.load({
       };
       const onBubbleHandleUp = () => { dragStateRef.current = null; };
 
-      const detailBubble = selectedPoint === null || anchor === null ? null : h('div', {
+      const detailBubble = selectedPoint === null || anchor === null ? null : (() => {
+        // Bubble hugs the star: 14px right/below of the click, clamped inside
+        // the stage. Clamped again at render (stage measured via
+        // ResizeObserver), so a bad anchor can never fling it to the edge.
+        const bw = bubbleSize.w, bh = bubbleSize.h;
+        const baseX = Math.max(8, stageSize.w > 0 ? Math.min(anchor.x + 14, stageSize.w - bw - 8) : anchor.x + 14);
+        const baseY = Math.max(8, stageSize.h > 0 ? Math.min(anchor.y + 14, stageSize.h - bh - 8) : anchor.y + 14);
+        return h('div', {
         style: {
           position: 'absolute',
-          left: Math.max(0, anchor.x + bubbleOffset.x), top: Math.max(0, anchor.y + bubbleOffset.y),
+          left: Math.max(0, baseX + bubbleOffset.x), top: Math.max(0, baseY + bubbleOffset.y),
           width: bubbleSize.w, height: bubbleSize.h,
           background: 'var(--dsw-alias-bg-layer-1)',
           border: '1px solid var(--dsw-alias-border-l3)', borderRadius: 'var(--dsw-radius-xl, 10px)',
@@ -2086,10 +2483,11 @@ window.__ModuleLoader__.load({
             style: { fontSize: 12, fontWeight: 600, color: 'var(--dsw-alias-label-primary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1, pointerEvents: 'none' },
           }, 'id: ' + String(selectedPoint.id)),
           selectedColl ? h('span', {
-            style: { fontSize: 11, color: 'var(--dsw-alias-label-tertiary)', flexShrink: 0, maxWidth: 140, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
-            title: selectedColl,
-          }, selectedColl) : null,
+            style: { fontSize: 11, color: 'var(--dsw-alias-label-tertiary)', flexShrink: 0, maxWidth: 200, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
+            title: (data && data.shapeOf && data.shapeOf[selectedColl] ? data.shapeOf[selectedColl] + ' · ' : '') + selectedColl,
+          }, (data && data.shapeOf && data.shapeOf[selectedColl] ? data.shapeOf[selectedColl] + ' · ' : '') + selectedColl) : null,
           h('button', {
+            className: 'dshq-btn',
             style: Object.assign({}, buttonStyle, { padding: '2px 8px' }),
             onPointerDown: (e) => e.stopPropagation(),
             onClick: () => setSelected(-1),
@@ -2115,6 +2513,7 @@ window.__ModuleLoader__.load({
               borderRadius: 1, pointerEvents: 'none', opacity: 0.7,
             },
           })));
+        })();
 
       const body = !isConfigured(config)
         ? h('div', { style: Object.assign({}, pad, { maxWidth: 520 }) },
@@ -2126,13 +2525,30 @@ window.__ModuleLoader__.load({
           },
         },
           toolbar,
-          h('div', { style: { position: 'relative', flex: 1, minHeight: 0 } },
+          h('div', { ref: stageRef, style: { position: 'relative', flex: 1, minHeight: 0 } },
             data && data.coords
               ? h(NebulaCanvas, {
-                coords: data.coords, colors: data.colors, edges: data.edges, hitIds, selected,
-                onPickRef: pickRef, onAnchorRef: anchorRef,
+                coords: data.coords, colors: data.colors, hitIds, selected,
+                onPickRef: pickRef,
               })
               : null,
+            // Elliptical vignette into the host frame (same bg token the host
+            // uses for its own list→composer gradient). Clear out to 75% of
+            // the center→edge distance; 75%→100% is the fade band. Multi-stop
+            // color-mix easing so the falloff is a smooth curve, not a ramp.
+            h('div', {
+              style: {
+                position: 'absolute', left: 0, right: 0, top: 0, bottom: 0,
+                background: 'radial-gradient(ellipse farthest-side at 50% 50%,'
+                  + ' rgba(0,0,0,0) 75%,'
+                  + ' color-mix(in srgb, var(--dsw-alias-bg-base) 20%, transparent) 81%,'
+                  + ' color-mix(in srgb, var(--dsw-alias-bg-base) 45%, transparent) 87%,'
+                  + ' color-mix(in srgb, var(--dsw-alias-bg-base) 72%, transparent) 93%,'
+                  + ' color-mix(in srgb, var(--dsw-alias-bg-base) 90%, transparent) 97%,'
+                  + ' var(--dsw-alias-bg-base) 100%)',
+                pointerEvents: 'none', zIndex: 3,
+              },
+            }),
             statusLine ? h('div', {
               // Overlay, not in flow: an in-flow block would add height on
               // top of the 100%-height canvas and push/scroll the view.
@@ -2161,6 +2577,16 @@ window.__ModuleLoader__.load({
       inject: ['slots', 'locale', 'sidebarRight', 'sidebarRightTabs'],
       apply(ctx) {
         ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'qdrant: dictionaries');
+        // Button press feedback: inline styles can't express :hover/:active,
+        // so inject one tiny stylesheet for all plugin buttons.
+        ctx.effect(() => {
+          const st = document.createElement('style');
+          st.textContent = '.dshq-btn{transition:transform .06s ease,opacity .12s ease,filter .12s ease}'
+            + '.dshq-btn:hover{filter:brightness(1.08)}'
+            + '.dshq-btn:active{transform:scale(.95);opacity:.65}';
+          document.head.appendChild(st);
+          return () => st.remove();
+        }, 'qdrant: button feedback css');
         ctx.effect(() => ctx.sidebarRightTabs.register({
           id: TAB_ID,
           kind: KIND,

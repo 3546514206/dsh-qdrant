@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Qdrant",
-    "description": "Qdrant visual client: a right-sidebar entry plus connection settings.",
+    "description": "Qdrant visual client: a right-sidebar entry, connection settings, and a 3D nebula session view.",
     "detail": "docs/DETAIL.md"
   }
 }

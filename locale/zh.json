@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Qdrant",
-    "description": "Qdrant 可视化客户端：右侧栏入口与连接配置。",
+    "description": "Qdrant 可视化客户端：右侧栏入口、连接配置与会话页签里的 3D 星云视图。",
     "detail": "docs/DETAIL.md"
   }
 }

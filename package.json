@@ -1,6 +1,6 @@
 {
   "name": "dsh-qdrant",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
   "description": "Qdrant visual client for DSH: right-sidebar entry, connection settings, and a 3D nebula session view",
@@ -10,7 +10,7 @@
     "./locale/*.json": "./locale/*.json",
     "./icon": "./icon.svg"
   },
-  "files": ["index.js", "client.js", "cordis.patch.yml", "locale/en.json", "locale/zh.json", "docs/DETAIL.md", "icon.svg"],
+  "files": ["index.js", "client.js", "cordis.patch.yml", "locale/en.json", "locale/zh.json", "docs/DETAIL.md", "docs/galaxy-shapes.json", "docs/galaxy-samplers-selftest.txt", "galaxy-samplers.js", "test-galaxy-samplers.js", "icon.svg"],
   "dsh": {
     "bundle": { "patch": "./cordis.patch.yml" },
     "client": {
