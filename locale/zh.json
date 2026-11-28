@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Qdrant",
+    "description": "Qdrant 可视化客户端：右侧栏入口与连接配置。",
+    "detail": "docs/DETAIL.md"
+  }
+}

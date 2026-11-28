@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Qdrant",
+    "description": "Qdrant visual client: a right-sidebar entry plus connection settings.",
+    "detail": "docs/DETAIL.md"
+  }
+}
