@@ -1,6 +1,6 @@
 {
   "name": "dsh-qdrant",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "private": true,
   "type": "module",
   "description": "Qdrant visual client for DSH: right-sidebar entry, connection settings, and a 3D nebula session view",

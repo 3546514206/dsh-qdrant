@@ -7,14 +7,20 @@
 ## 功能
 
 - **右侧栏入口**：Guide 卡片 + 独立页签，品牌红 Qdrant 图标
-- **连接配置**：设置面板两张独立卡片，各自保存 / 测试连接
+- **连接配置**：设置面板三张独立卡片，各自保存 / 测试连接
   - Qdrant：Base URL + API Token（可选）
-  - Embedding 服务：Base URL + 模型名 + API Key（OpenAI 兼容 `/embeddings`）
+  - Embedding 服务：协议 + Base URL + 模型名 + API Key
+  - 星云视图：点数配额 + 星系自转速度
+- **Embedding 协议**：OpenAI 兼容（`/embeddings`）、Ollama（`/api/embed`）、
+  Ollama 旧版（`/api/embeddings`）三选一，各自独立拼请求与解析响应
 - **集合浏览**：集合列表（含点数）、集合详情（点数/维度/状态）
 - **样例数据**：紧凑列表（id + payload 摘要，悬停看全文），可切换显示点向量
 - **payload 过滤**：`字段=值`，多条件 `&&` 连接，值自动识别数字/布尔/字符串
 - **向量搜索**：文字 → Embedding 服务 → Qdrant `points/search`，Top-10（相似度 + payload）
 - **集合管理**：新建集合（名称/维度/距离度量）、删除集合（二次确认）
+- **星云会话视图**：会话页签把集合的点渲染成可交互的 3D 星系——多集合合并、
+  30 种星系形状、差速自转、流式加载（只取点 id，不传向量）、恒星光谱配色、
+  点选看 payload 气泡、语义搜索命中发光（详见 docs/DETAIL.md）
 
 未配置连接时页签内给出引导提示；所有请求带 10 秒超时。
 
@@ -31,8 +37,8 @@
 
 ## 使用向量搜索
 
-1. 部署任意 OpenAI 兼容 Embedding 服务（如 [Infinity](https://github.com/michaelf34/infinity) 加载 bge-m3）。
-2. 在 DSH 设置 →「Qdrant 设置」→「Embedding 服务」填入 Base URL、模型名、API Key。
+1. 部署任意 OpenAI 兼容 Embedding 服务（如 [Infinity](https://github.com/michaelf34/infinity) 加载 bge-m3），或使用 Ollama 的 embedding 接口。
+2. 在 DSH 设置 →「Qdrant 设置」→「Embedding 服务」选择协议，填入 Base URL、模型名、API Key。
 3. 注意：Embedding 模型维度必须与集合建集合时的向量维度一致（bge-m3 为 1024 维）。
 
 ## 说明
@@ -40,6 +46,7 @@
 - 所有连接信息（含 Embedding 凭据）只保存在本机客户端 localStorage（key `dsh-qdrant.connection`），不上传、不写仓库。
 - Qdrant 需允许跨域访问（Qdrant 1.18+ 默认开启 CORS；老版本需 `--cors-allow-origin`）。
 - payload 过滤对已建索引字段才高效；样例与搜索固定 10 条。
+- 星云视图不读取向量：星星坐标来自星系形状采样器，向量不参与渲染也不传输。
 
 ## 目录结构
 
@@ -48,10 +55,15 @@ dsh-qdrant/
 ├── package.json        # bundle manifest（exports、dsh.bundle.patch、dsh.client）
 ├── cordis.patch.yml    # loader patch：仅一条 insert {id: qdrant, name: dsh-qdrant}
 ├── index.js            # Host 侧入口（本插件无 Host 逻辑）
-├── client.js           # 全部客户端 UI
+├── client.js           # 全部客户端 UI（含星云视图）
+├── galaxy-samplers.js  # 星系形状 3D 采样器源文件（client.js 内联同一份代码）
+├── test-galaxy-samplers.js  # 采样器自测：node test-galaxy-samplers.js
 ├── locale/zh|en.json   # 中英文文案
 ├── icon.svg            # Qdrant 标志（Simple Icons，CC0）
-└── docs/DETAIL.md      # 插件详情页说明
+└── docs/
+    ├── DETAIL.md                    # 插件详情页说明
+    ├── galaxy-shapes.json           # 30 种星系形态元数据
+    └── galaxy-samplers-selftest.txt # 采样器自测输出留档
 ```
 
 ## License

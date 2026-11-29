@@ -1,7 +1,7 @@
 window.__ModuleLoader__.load({
   id: 'dsh-qdrant',
   factory(require) {
-    console.log('[dsh-qdrant] client build 20261129-19 (nebula view)');
+    console.log('[dsh-qdrant] client build 20261129-27 (incremental clustering)');
     const React = require('react');
     const h = React.createElement;
 
@@ -34,7 +34,7 @@ window.__ModuleLoader__.load({
       storageNote: '连接信息仅保存在本机的 DSH 客户端存储中。',
       collections: '集合',
       refresh: '刷新',
-      loading: '加载中…（build 20261129-19）',
+      loading: '加载中…（build 20261129-27）',
       empty: '服务器上还没有集合。',
       fetchFail: '加载失败',
       backToList: '返回集合列表',
@@ -92,10 +92,13 @@ window.__ModuleLoader__.load({
       settingsNebulaTitle: '星云视图',
       settingsNebulaPoints: '点数配额',
       settingsNebulaPointsHint: '允许加载的最大点数，正整数，默认 20000',
+      settingsNebulaSpin: '星系自转',
+      settingsNebulaSpinHint: '0 = 停止自转（星星仍会闪烁），1 = 默认速度，0.1 / 0.25 / 0.5 这类小数更慢；范围 0–4',
+      settingsNebulaSpinError: '自转速度需在 0 到 4 之间（不能留空）',
       settingsNebulaRangeError: '请输入有效数值（点数为正整数）',
       nebulaClose: '关闭',
       nebulaHits: '命中',
-      nebulaNeedVector: '该集合的向量无法读取（可能是 named vectors），星云需要向量数据。',
+      nebulaNoData: '这个集合没能读到数据（服务端 scroll 返回 0 条），星云需要可 scroll 的点数据。',
       payloadEmpty: '该点没有 payload',
     };
     const en = {
@@ -177,9 +180,13 @@ window.__ModuleLoader__.load({
       settingsNebulaTitle: 'Nebula View',
       settingsNebulaPoints: 'Point quota',
       settingsNebulaPointsHint: 'max points allowed to load, positive integer, default 20000',
+      settingsNebulaSpin: 'Galaxy spin',
+      settingsNebulaSpinHint: '0 = no rotation (stars still twinkle), 1 = default speed, fractions like 0.1 / 0.25 / 0.5 are slower; range 0–4',
+      settingsNebulaSpinError: 'Spin speed must be between 0 and 4 (not empty)',
       settingsNebulaRangeError: 'Enter a valid number (points: positive integer)',
       nebulaClose: 'Close',
-      nebulaNeedVector: 'Vectors of this collection cannot be read (named vectors?); the nebula needs vector data.',
+      nebulaHits: 'Hits',
+      nebulaNoData: 'No data could be read from this collection (the server returned 0 points for scroll); the nebula needs scrollable points.',
       payloadEmpty: 'No payload on this point',
     };
 
@@ -188,10 +195,16 @@ window.__ModuleLoader__.load({
     // no access to host process environment variables, so there is no env
     // fallback: the user fills in Base URL / token on the settings page.
     function readConfig() {
-      const empty = { baseUrl: '', token: '', embUrl: '', embModel: '', embKey: '', embProto: 'openai', nebulaMaxPoints: NEBULA_POINTS_QUOTA_DEFAULT, nebulaPoints: NEBULA_POINTS_DEFAULT, nebulaCollection: '' };
+      // A fresh object per call: the collection list is an array, and a shared
+      // instance would let one caller mutate everybody else's config.
+      const emptyConfig = () => ({
+        baseUrl: '', token: '', embUrl: '', embModel: '', embKey: '', embProto: 'openai',
+        nebulaMaxPoints: NEBULA_POINTS_QUOTA_DEFAULT, nebulaPoints: NEBULA_POINTS_DEFAULT,
+        nebulaCollections: [], nebulaShape: '', nebulaSpin: NEBULA_SPIN_DEFAULT,
+      });
       try {
         const raw = window.localStorage.getItem(STORE_KEY);
-        if (!raw) return empty;
+        if (!raw) return emptyConfig();
         const parsed = JSON.parse(raw);
         return {
           baseUrl: String(parsed.baseUrl ?? ''),
@@ -202,11 +215,23 @@ window.__ModuleLoader__.load({
           embProto: parsed.embProto === 'ollama' || parsed.embProto === 'ollama-legacy' ? parsed.embProto : 'openai',
           nebulaMaxPoints: clampMaxPoints(parsed.nebulaMaxPoints),
           nebulaPoints: clampMaxPoints(parsed.nebulaPoints),
-          nebulaCollection: String(parsed.nebulaCollection ?? ''),
+          // Multi-collection selection, galaxy shape and spin must survive a
+          // reload: readConfig used to drop them, so the shape picker and the
+          // remembered collection list silently fell back to defaults.
+          nebulaCollections: Array.isArray(parsed.nebulaCollections)
+            ? Array.from(new Set(parsed.nebulaCollections.filter((x) => typeof x === 'string' && x.trim() !== '')))
+            : [],
+          // An unknown shape id would leave the picker showing one shape while
+          // the canvas draws another: treat it as "not set" on both sides.
+          nebulaShape: isKnownShapeId(parsed.nebulaShape) ? parsed.nebulaShape : '',
+          nebulaSpin: clampSpin(parsed.nebulaSpin),
         };
       } catch {
-        return empty;
+        return emptyConfig();
       }
+    }
+    function isKnownShapeId(id) {
+      return typeof id === 'string' && GALAXY_SHAPES.some((s) => s.id === id);
     }
     // Star-nebula point limits. Two distinct values (user clarification):
     // - `nebulaMaxPoints` (settings page "点数配额") is the QUOTA — the max the
@@ -215,6 +240,22 @@ window.__ModuleLoader__.load({
     //   picks at operation time; each load uses min(toolbar, quota).
     const NEBULA_POINTS_QUOTA_DEFAULT = 20000;
     const NEBULA_POINTS_DEFAULT = 1024;
+    // Incremental clustering: a full k-means re-run is O(k^2 * n), so doing it
+    // on every streamed chunk made big loads quadratic. Between full runs new
+    // stars just join the nearest surviving centroid; a full re-cluster only
+    // happens once this many new stars piled up (or half the current count,
+    // whichever is larger — keeps total work near-linear in n).
+    const NEBULA_RECLUSTER_MIN = 512;
+    // Galaxy spin: 0 = no rotation, 1 = the default gentle drift, >1 faster.
+    const NEBULA_SPIN_DEFAULT = 1;
+    function clampSpin(value) {
+      // '' / null / undefined mean "not set" -> default speed, not "frozen".
+      if (value === null || value === undefined || String(value).trim() === '') return NEBULA_SPIN_DEFAULT;
+      const n = Number(value);
+      if (!Number.isFinite(n)) return NEBULA_SPIN_DEFAULT;
+      if (n < 0) return 0; // a negative speed means "stop", not "default"
+      return Math.min(4, Math.round(n * 100) / 100);
+    }
     function clampMaxPoints(value) {
       const n = Number(value);
       if (!Number.isFinite(n) || n < 1) return NEBULA_POINTS_DEFAULT;
@@ -420,38 +461,32 @@ window.__ModuleLoader__.load({
     }
 
     // ------------------------------------------------------- nebula: layout
-    // Client-side 3D layout for the conversation-view nebula. Vectors are
-    // projected to 3D with a power-iteration PCA over a covariance matrix
-    // estimated from a strided sample (the full n×dim sum is unnecessary —
-    // the basis converges on 800 points and every point is then projected
-    // with 3 dot products). Heavy steps yield to the event loop between
+    // Client-side 3D layout for the conversation-view nebula. Star positions
+    // come from the galaxy shape sampler, not from vectors: every chunk is
+    // sampled from the same shape and colored by spatial k-means clustering.
+    // The projection is incremental — each chunk only extends the layout,
+    // nothing is reflowed. Heavy steps yield to the event loop between
     // chunks so the UI never freezes.
     const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 
-    function vectorOf(point) {
-      const v = point && point.vector;
-      if (Array.isArray(v)) return v;
-      if (v && typeof v === 'object') {
-        for (const key of Object.keys(v)) if (Array.isArray(v[key])) return v[key];
-      }
-      return null;
-    }
-
     async function fetchScrollAll(config, name, maxPoints, onProgress, isCancelled, onChunk) {
-      // One page of vectors on a large collection can take >10s on the
-      // server, so the per-request timeout is relaxed to 60s; payloads are
-      // fetched per-point on click.
+      // Only point ids are needed, so a scroll page is small and fast; the
+      // 60s timeout stays as a fallback for a server under heavy load.
+      // Payloads are fetched per-point on click.
       const PAGE = 32;
       const PAGE_TIMEOUT_MS = 60000;
       const points = [];
       let offset = null;
       for (;;) {
         if (isCancelled()) return { points, truncated: false };
-        const payload = { limit: PAGE, with_payload: false, with_vector: true };
+        const payload = { limit: PAGE, with_payload: false, with_vector: false };
         if (offset !== null) payload.offset = offset;
         const result = await apiPostTimeout(config, '/collections/' + encodeURIComponent(name) + '/points/scroll', payload, PAGE_TIMEOUT_MS);
+        // The load may have been invalidated while the request was in flight;
+        // drop this page instead of rendering it or overwriting newer progress.
+        if (isCancelled()) return { points, truncated: false };
         const page = (result && result.points) || [];
-        for (const p of page) if (points.length < maxPoints && vectorOf(p)) points.push(p);
+        for (const p of page) if (points.length < maxPoints) points.push(p);
         if (onChunk && points.length > 0) { onChunk(points); await tick(); }
         if (points.length >= maxPoints) return { points, truncated: true };
         if (!result || !result.next_page_offset) return { points, truncated: false };
@@ -566,8 +601,8 @@ window.__ModuleLoader__.load({
       const bl = Math.round(Math.min(255, (a[2] + (b[2] - a[2]) * f) * lum));
       return 'rgb(' + r + ',' + g + ',' + bl + ')';
     }
-    function makeStarColors(labels, n, k) {
-      const colors = new Array(n);
+    function makeStarColors(labels, n, k, out) {
+      const colors = out || new Array(n);
       for (let i = 0; i < n; i++) {
         const h = ((i * 40503) % 997) / 997;
         const h2 = ((i * 653573) % 887) / 887;
@@ -587,22 +622,41 @@ window.__ModuleLoader__.load({
     // ------------------------------------------------------- nebula: canvas
     // Tiny 3D projector: yaw/pitch rotation, perspective divide, painter's
     // order. Redraws on demand (events + data), never on a timer.
-    function createNebulaEngine(canvas, onPick, onAnchor) {
+    function createNebulaEngine(canvas, onPick) {
       const g = canvas.getContext('2d');
       const S = {
         yaw: 0.5, pitch: -0.25, zoom: 1,
         coords: null, colors: null, n: 0,
         screen: null, hits: null, selected: -1, hover: -1,
         dragging: false, lastX: 0, lastY: 0, moved: false,
+        // Galaxy spin: differential rotation about the polar axis (y).
+        // binPhase holds the accumulated angle per bucket; lastT is the
+        // timestamp the last frame was drawn at.
+        spin: 1, bin: null, binCos: null, binSin: null, binPhase: null,
+        lastT: 0, order: null, rad: null,
       };
       const DIST = 3.2, FOV = 2.0;
+      // A real spiral turns differentially: the core leads, the rim lags. The
+      // spread stays gentle on purpose — a steep law winds the arms into a
+      // featureless ring within minutes and the galaxy loses its shape.
+      const SPIN_BINS = 64;     // radius buckets -> one sin/cos pair per bucket
+      const SPIN_PERIOD = 240;  // seconds per turn at the mid radius (r ~ 0.5)
+      const SPIN_DIFF = 0.05;   // the core leads the rim (about +5% of the base speed)
       let rafId = 0, lastAnim = 0;
       // Threads breathe and carry a travelling glimmer; the loop throttles
       // itself to ~24fps and only runs while there are threads to animate.
       const ANIM_MIN_MS = 1000 / 24;
       const animLoop = (t) => {
         if (!S.coords || !S.n) { rafId = 0; return; }
-        if (t - lastAnim >= ANIM_MIN_MS) { lastAnim = t; draw(t); }
+        // Sorting dominates the frame cost, so heavy star counts get fewer
+        // frames. The spin keeps real time; only its sampling gets choppier.
+        const minMs = Math.max(ANIM_MIN_MS, (S.n * 1000) / 200000);
+        if (t - lastAnim >= minMs) {
+          lastAnim = t;
+          // A throwing frame must not kill the loop: the canvas would freeze
+          // silently, with no error anywhere.
+          try { draw(t); } catch (e) { console.error('[dsh-qdrant] nebula draw failed', e); }
+        }
         rafId = window.requestAnimationFrame(animLoop);
       };
       const ensureAnim = () => {
@@ -634,15 +688,52 @@ window.__ModuleLoader__.load({
         } catch { /* keep fallback */ }
         const cosY = Math.cos(S.yaw), sinY = Math.sin(S.yaw);
         const cosP = Math.cos(S.pitch), sinP = Math.sin(S.pitch);
+        // Differential spin: every radius bucket turns at its own rate, so the
+        // core visibly leads the rim. One sin/cos per bucket, not per point.
+        // The phase accumulates with a clamped dt: driving it from the wall
+        // clock would fling the whole galaxy when a background tab wakes up.
+        const spin = S.spin;
+        let dt = S.lastT ? (T - S.lastT) / 1000 : 0;
+        S.lastT = T;
+        if (!(dt > 0)) dt = 0;
+        if (dt > 0.25) dt = 0.25;
+        if (spin > 0 && S.bin && S.binCos && S.binSin && S.binPhase) {
+          for (let b = 0; b < SPIN_BINS; b++) {
+            const rn = (b + 0.5) / SPIN_BINS;   // normalized radius, 0..1
+            const omega = (2 * Math.PI / SPIN_PERIOD) * (1 + SPIN_DIFF * (0.5 - rn) / (0.5 + rn)) * spin;
+            S.binPhase[b] += omega * dt;
+            S.binCos[b] = Math.cos(S.binPhase[b]);
+            S.binSin[b] = Math.sin(S.binPhase[b]);
+          }
+        }
         const rBase = Math.max(1.2, Math.min(w, hh) / 380);
-        const order = new Array(S.n);
+        // Reuse one sort buffer for the whole animation instead of allocating
+        // a fresh array every frame. The buffer must end up exactly S.n long:
+        // leftover indices past S.n would still be drawn as live points.
+        const order = S.order && S.order.length >= S.n ? S.order : new Array(S.n);
+        if (order.length !== S.n) order.length = S.n;
+        S.order = order;
         for (let i = 0; i < S.n; i++) {
-          const x = S.coords[i * 3], y = S.coords[i * 3 + 1], z = S.coords[i * 3 + 2];
+          let x = S.coords[i * 3], y = S.coords[i * 3 + 1], z = S.coords[i * 3 + 2];
+          if (spin > 0 && S.bin) {
+            // rotate about the polar axis (y) by this point's bucket angle
+            const b = S.bin[i];
+            const bc = S.binCos[b], bs = S.binSin[b];
+            const nx = x * bc - z * bs;
+            const nz = x * bs + z * bc;
+            x = nx; z = nz;
+          }
           const x1 = x * cosY + z * sinY;
           const z1 = -x * sinY + z * cosY;
           const y1 = y * cosP - z1 * sinP;
           const z2 = y * sinP + z1 * cosP;
-          const depth = DIST - z2;
+          // A point behind the camera plane (z2 >= DIST) would give a
+          // negative or infinite pers -> negative arc radius -> IndexSizeError.
+          // Clamp to a small positive depth: such a star lands far off-canvas
+          // and is simply not drawn, which is the physically correct outcome.
+          // !(depth > ...) also swallows NaN.
+          let depth = DIST - z2;
+          if (!(depth > 0.05)) depth = 0.05;
           const pers = FOV / depth;
           S.screen[i * 3] = cx + x1 * pers * R;
           S.screen[i * 3 + 1] = cy + y1 * pers * R;
@@ -702,17 +793,6 @@ window.__ModuleLoader__.load({
           }
         }
         g.globalAlpha = 1;
-        // Report the selected point's anchor in CSS pixels so the detail
-        // bubble can follow it; null clears the bubble.
-        if (onAnchor) {
-          try {
-            const dpr = window.devicePixelRatio || 1;
-            if (S.selected >= 0 && S.selected < S.n) {
-              const rect = canvas.getBoundingClientRect();
-              onAnchor(S.screen[S.selected * 3] / dpr, S.screen[S.selected * 3 + 1] / dpr, rect.width, rect.height);
-            } else onAnchor(null);
-          } catch { /* anchor reporting is best-effort */ }
-        }
       }
 
       function pick(sx, sy) {
@@ -837,12 +917,42 @@ window.__ModuleLoader__.load({
           S.coords = coords; S.colors = colors;
           S.n = coords.length / 3;
           S.screen = new Float32Array(S.n * 3);
+          // Radius of every point in the disk plane (x/z; the polar axis is y).
+          // Bucketing keeps the per-frame spin cost at one sin/cos per bucket.
+          if (!S.rad || S.rad.length < S.n) S.rad = new Float32Array(S.n);
+          if (!S.bin || S.bin.length < S.n) S.bin = new Uint8Array(S.n); // bucket ids stay < SPIN_BINS
+          if (!S.binCos) {
+            S.binCos = new Float32Array(SPIN_BINS);
+            S.binSin = new Float32Array(SPIN_BINS);
+            S.binPhase = new Float64Array(SPIN_BINS);
+          }
+          for (let i = 0; i < S.n; i++) {
+            const x = coords[i * 3], z = coords[i * 3 + 2];
+            S.rad[i] = Math.sqrt(x * x + z * z);
+          }
+          // Normalize by the 95th percentile radius, not the maximum: the
+          // samplers use an exponential radius profile, so the outermost
+          // points are outliers and would push every visible point into the
+          // inner buckets.
+          const sorted = S.rad.slice(0, S.n).sort();
+          const p95 = S.n > 0 ? sorted[Math.min(S.n - 1, Math.floor(S.n * 0.95))] : 1;
+          const norm = p95 > 1e-6 ? p95 : 1;
+          for (let i = 0; i < S.n; i++) {
+            let b = Math.floor(S.rad[i] / norm * SPIN_BINS);
+            if (!(b >= 0)) b = 0; else if (b >= SPIN_BINS) b = SPIN_BINS - 1;
+            S.bin[i] = b;
+          }
           S.selected = -1; S.hover = -1;
           draw();
           ensureAnim();
         },
         setHits(indices) { S.hits = indices && indices.size > 0 ? indices : null; S.selected = -1; draw(); ensureAnim(); },
         setSelected(i) { S.selected = i; draw(); ensureAnim(); },
+        setSpin(v) {
+          const n = Number(v);
+          S.spin = Number.isFinite(n) && n > 0 ? Math.min(4, n) : 0;
+          draw(); ensureAnim();
+        },
         detach() {
           if (rafId) { window.cancelAnimationFrame(rafId); rafId = 0; }
           canvas.removeEventListener('pointerdown', onDown);
@@ -934,6 +1044,32 @@ window.__ModuleLoader__.load({
               color: 'var(--dsw-alias-label-tertiary)',
             },
           }, '▾')));
+    }
+
+    // Spin control: a slider (0..4, step 0.05) next to a number box. Both
+    // cover the same range so they never contradict each other. The label is
+    // plain text rather than a <label>: a <label> wrapping two controls makes
+    // a click on the text drive the slider and overwrite the typed value.
+    function SpinField({ label, value, onChange, placeholder }) {
+      const n = Number(value);
+      const num = Number.isFinite(n) ? n : 0;
+      const sliderMax = 4;
+      return h('div', null,
+        h('span', { style: labelStyle }, label),
+        h('div', { style: { display: 'flex', alignItems: 'center', gap: 10 } },
+          h('input', {
+            type: 'range', min: 0, max: sliderMax, step: 0.05, 'aria-label': label,
+            value: Math.max(0, Math.min(sliderMax, num)),
+            style: { flex: 1, minWidth: 120, accentColor: BRAND, cursor: 'pointer' },
+            onChange: (e) => onChange(String(Math.round(Number(e.target.value) * 100) / 100)),
+          }),
+          h('input', {
+            type: 'text', inputMode: 'decimal', 'aria-label': label,
+            style: Object.assign({}, inputStyle, { width: 84, flexShrink: 0 }),
+            value, placeholder, spellCheck: false,
+            onChange: (e) => onChange(e.target.value),
+          }),
+          h('span', { style: { fontSize: 13, color: 'var(--dsw-alias-label-tertiary)' } }, '×')));
     }
 
     function errorBox(t, message) {
@@ -1340,6 +1476,7 @@ window.__ModuleLoader__.load({
       const [embKey, setEmbKey] = React.useState(() => initial.embKey);
       const [embProto, setEmbProto] = React.useState(() => initial.embProto);
       const [nebPoints, setNebPoints] = React.useState(() => String(clampMaxPoints(initial.nebulaMaxPoints)));
+      const [nebSpin, setNebSpin] = React.useState(() => String(clampSpin(initial.nebulaSpin)));
       // Section-scoped status: { kind: 'ok'|'error'|'busy'|'saved', text }
       const [qStatus, setQStatus] = React.useState(null);
       const [eStatus, setEStatus] = React.useState(null);
@@ -1395,8 +1532,15 @@ window.__ModuleLoader__.load({
         // No upper caps: whatever the user sets becomes the render limit.
         const pOk = Number.isInteger(p) && p >= 1;
         if (!pOk) { setNStatus({ kind: 'error', text: t('settingsNebulaRangeError') }); return; }
-        writeConfig(Object.assign(readConfig(), { nebulaMaxPoints: p }));
+        // An empty box must not become 0: 0 means "frozen", and the user
+        // clearing the field never meant that.
+        const spRaw = String(nebSpin).trim();
+        const sp = spRaw === '' ? NaN : Number(spRaw);
+        const spOk = Number.isFinite(sp) && sp >= 0 && sp <= 4;
+        if (!spOk) { setNStatus({ kind: 'error', text: t('settingsNebulaSpinError') }); return; }
+        writeConfig(Object.assign(readConfig(), { nebulaMaxPoints: p, nebulaSpin: sp }));
         setNebPoints(String(p));
+        setNebSpin(String(clampSpin(sp)));
         setNStatus({ kind: 'saved', text: t('saved') });
       };
 
@@ -1429,6 +1573,8 @@ window.__ModuleLoader__.load({
         h('div', { style: sectionStyle },
           h('div', { style: { fontSize: 13, fontWeight: 600, margin: '10px 0 0' } }, t('settingsNebulaTitle')),
           h(Field, { label: t('settingsNebulaPoints'), value: nebPoints, onChange: setNebPoints, placeholder: t('settingsNebulaPointsHint') }),
+          h(SpinField, { label: t('settingsNebulaSpin'), value: nebSpin, onChange: setNebSpin, placeholder: '1' }),
+          h('div', { style: noteStyle }, t('settingsNebulaSpinHint')),
           h('div', { style: { display: 'flex', gap: 8, alignItems: 'center', marginTop: 16 } },
             h('button', { className: 'dshq-btn', style: buttonStyle, onClick: saveNebula }, t('save')),
             nStatus !== null ? h('span', { style: { fontSize: 12, color: statusColor(nStatus) } }, nStatus.text) : null)),
@@ -1438,15 +1584,13 @@ window.__ModuleLoader__.load({
     // ------------------------------------------------------- nebula: views
     // Registered as a conversation.view entry: the session header gains a
     // 「星云」 tab next to 对话/轨迹, and this component owns the whole area.
-    function NebulaCanvas({ coords, colors, hitIds, selected, onPickRef }) {
+    function NebulaCanvas({ coords, colors, hitIds, selected, onPickRef, spin }) {
       const ref = React.useRef(null);
       const engineRef = React.useRef(null);
       React.useEffect(() => {
         const canvas = ref.current;
-        // onAnchor (per-frame screen pos of the selected star) is unused now:
-        // the bubble anchors to the click coordinates from onPick instead.
         const engine = createNebulaEngine(canvas,
-          (i, cx, cy) => onPickRef.current(i, cx, cy), null);
+          (i, cx, cy) => onPickRef.current(i, cx, cy));
         engineRef.current = engine;
         const host = canvas.parentElement;
         const ro = new ResizeObserver(() => engine.resize());
@@ -1457,6 +1601,7 @@ window.__ModuleLoader__.load({
       React.useEffect(() => { if (engineRef.current) engineRef.current.setData(coords, colors); }, [coords, colors]);
       React.useEffect(() => { if (engineRef.current) engineRef.current.setHits(hitIds); }, [hitIds]);
       React.useEffect(() => { if (engineRef.current) engineRef.current.setSelected(selected); }, [selected]);
+      React.useEffect(() => { if (engineRef.current) engineRef.current.setSpin(spin); }, [spin]);
       return h('canvas', {
         ref,
         style: { width: '100%', height: '100%', display: 'block', cursor: 'grab', touchAction: 'none' },
@@ -1963,11 +2108,14 @@ window.__ModuleLoader__.load({
       const [selected, setSelected] = React.useState(-1);
       const [query, setQuery] = React.useState('');
       const [searching, setSearching] = React.useState(false);
-      const [searchError, setSearchError] = React.useState(null);
-      const [hitIds, setHitIds] = React.useState(null); // Set<number> of indices
+      const [searchError, setSearchError] = React.useState(() => nebulaCache.searchError || null);
+      const [hitIds, setHitIds] = React.useState(() => nebulaCache.hits || null); // Set<number> of indices
       const [limit, setLimit] = React.useState(() => Math.min(clampMaxPoints(config.nebulaPoints), clampMaxPoints(config.nebulaMaxPoints)));
       const [limitText, setLimitText] = React.useState(() => String(Math.min(clampMaxPoints(config.nebulaPoints), clampMaxPoints(config.nebulaMaxPoints))));
-      const [shapeId, setShapeId] = React.useState(() => readConfig().nebulaShape || 'barred-sbb');
+      const [shapeId, setShapeId] = React.useState(() => {
+        const s = readConfig().nebulaShape;
+        return typeof s === 'string' && GALAXY_SHAPES.some((x) => x.id === s) ? s : 'barred-sbb';
+      });
       const [selectedPayload, setSelectedPayload] = React.useState(null);
       const [payloadLoading, setPayloadLoading] = React.useState(false);
 
@@ -1989,18 +2137,51 @@ window.__ModuleLoader__.load({
         setLimitText(String(v));
       }, [config.nebulaMaxPoints, config.nebulaPoints]);
 
+      // Liveness flag for this instance: React drops writes to a component that
+      // is no longer mounted, so commit() must know whether the local setter is
+      // still alive before using it as a fallback. True from the first render
+      // (the instance exists as soon as it renders), false after unmount.
+      const aliveRef = React.useRef(true);
       // Keep nebulaNotify pointing at the live view instance on every render,
       // so a load that started before a remount still drives this view's state.
+      // The bridge also carries the data channel (setNebulaData): the rendered
+      // cloud must reach whichever instance is mounted right now, not only the
+      // one that started the load.
       React.useEffect(() => {
-        nebulaNotify = { setPhase, setProgress, setStreaming, setLoadError };
-        return () => { nebulaNotify = null; };
+        aliveRef.current = true;
+        const mine = { setPhase, setProgress, setStreaming, setLoadError, setNebulaData: setData, setNebulaHits: setHitIds, setNebulaSearchError: setSearchError };
+        nebulaNotify = mine;
+        // Clear the bridge only if it is still ours: when the host swaps views
+        // the new instance may already have registered itself, and nulling its
+        // bridge would break the progress and the data channel alike.
+        return () => { aliveRef.current = false; if (nebulaNotify === mine) nebulaNotify = null; };
       });
 
-      const loadCollection = React.useCallback(async (collectionNames) => {
+      // Search state travels the same road as the data: a search started on an
+      // earlier mount must still light up the stars on the view that is
+      // mounted now. The hit set holds indices into the cached point list, so
+      // it stays valid across instances.
+      const uHits = (v) => {
+        nebulaCache.hits = v;
+        if (nebulaNotify && nebulaNotify.setNebulaHits) nebulaNotify.setNebulaHits(v);
+        else if (aliveRef.current) setHitIds(v);
+      };
+      const uSearchError = (v) => {
+        nebulaCache.searchError = v;
+        if (nebulaNotify && nebulaNotify.setNebulaSearchError) nebulaNotify.setNebulaSearchError(v);
+        else if (aliveRef.current) setSearchError(v);
+      };
+
+      const loadCollection = React.useCallback(async (collectionNames, explicitLimit) => {
         const names = Array.isArray(collectionNames)
           ? collectionNames.filter((x) => typeof x === 'string' && x !== '')
           : (collectionNames ? [collectionNames] : []);
         if (names.length === 0) return;
+        // The selection is the current truth, not "the last committed one":
+        // a view that mounts after a tab switch restores sel from this value,
+        // so it must be written as soon as the load starts — not only when a
+        // chunk is committed (otherwise the toolbar and the cloud disagree).
+        nebulaCache.name = names;
         // Module-level sequence: a load keeps committing into nebulaCache even
         // if the view is unmounted mid-flight, and is never mistaken for stale
         // after a remount (a fresh ref would reset to 0).
@@ -2008,7 +2189,25 @@ window.__ModuleLoader__.load({
         const cancelled = () => nebulaLoadSeq !== seq;
         // Every render-result goes through the session cache too, so the
         // cloud survives switching tabs while loading.
-        const commit = (d) => { nebulaCache.data = d; nebulaCache.name = names; setData(d); };
+        // The cloud is published to the MOUNTED instance, not to the instance
+        // that started the load: after a view swap the starter's setter is
+        // dead and React drops the write (stars froze while the progress
+        // counter kept climbing). The bridge carries the data channel, the
+        // cache keeps the cloud for the next mount.
+        const commit = (d) => {
+          nebulaCache.data = d;
+          nebulaCache.name = names;
+          if (nebulaNotify && nebulaNotify.setNebulaData) {
+            // Exactly one write: the bridge IS the mounted instance's setter.
+            nebulaNotify.setNebulaData(d);
+          } else if (aliveRef.current) {
+            // No bridge registered yet, but this instance is still mounted:
+            // fall back to the local setter.
+            setData(d);
+          }
+          // No bridge and this instance is gone: cache only — the next mount
+          // picks the cloud up from nebulaCache.data.
+        };
         // Progress/phase mirrors in the session cache + forwarded to whatever
         // view instance is currently mounted (may be a later remount).
         const uPhase = (v) => { nebulaCache.phase = v; if (nebulaNotify) nebulaNotify.setPhase(v); };
@@ -2016,19 +2215,23 @@ window.__ModuleLoader__.load({
         const uStreaming = (v) => { nebulaCache.streaming = v; if (nebulaNotify) nebulaNotify.setStreaming(v); };
         const uError = (v) => { nebulaCache.error = v; if (nebulaNotify) nebulaNotify.setLoadError(v); };
         uPhase('loading'); uProgress(0); uStreaming(true); uError(null);
-        setData(null); setSelected(-1); setHitIds(null); setSearchError(null);
+        setData(null); setSelected(-1); uHits(null); uSearchError(null);
         setSelectedPayload(null); setPayloadLoading(false);
-        const requested = limit; // toolbar per-load amount (state snapshot)
+        // Toolbar per-load amount. commitLimit() hands over the freshly typed
+        // value explicitly: setLimit() is async, so the state snapshot in this
+        // closure would still be the OLD number when the reload starts.
+        const requested = (explicitLimit !== undefined && explicitLimit !== null) ? explicitLimit : limit;
         try {
           // Effective per-load limit = toolbar amount clamped by the quota
           // (settings page). Quota is the max the user allows; the toolbar
           // picks how much this load actually fetches.
           const limit = Math.min(requested, clampMaxPoints(readConfig().nebulaMaxPoints));
-          // Preflight: fail fast on limits that cannot possibly fit in client
-          // memory (each point's 1024-dim vector is ~10KB as JSON) instead of
-          // fetching pages for minutes and then dying on allocation.
+          // Preflight: fail fast on limits that cannot be processed in a
+          // reasonable time. Vectors are not fetched, but the client still
+          // samples the galaxy shape and re-runs spatial clustering per
+          // chunk, so a huge count means an extremely slow load.
           if (limit > 500000) {
-            throw new Error('点数上限 ' + limit + ' 过大：每颗星的向量数据约 10KB，总量远超浏览器内存，无法完成加载。建议 ≤ 200000');
+            throw new Error('点数上限 ' + limit + ' 过大：客户端需要逐块重算星系形状与聚类，数量过大会非常慢，无法完成加载。建议 ≤ 200000');
           }
           // One galaxy for the whole selection, shape drawn randomly from the
           // metadata set. Shape-directed rendering from the very first chunk:
@@ -2036,15 +2239,52 @@ window.__ModuleLoader__.load({
           // scale, no reflow), so stars land on the galaxy as they stream in.
           const galaxyRand = mulberry32((Date.now() ^ hashStr(names.join('|') + limit)) >>> 0);
           const pref = readConfig().nebulaShape || 'barred-sbb';
-          const shape = pref !== 'random' && GALAXY_SHAPES.some((s) => s.id === pref)
-            ? GALAXY_SHAPES.find((s) => s.id === pref)
-            : GALAXY_SHAPES[Math.floor(galaxyRand() * GALAXY_SHAPES.length)];
+          const shape = GALAXY_SHAPES.find((s) => s.id === pref) || GALAXY_SHAPES[0];
           const sampler = GALAXY_KIND_SAMPLERS[shape.kind] || GALAXY_KIND_SAMPLERS.elliptical;
           const shapeOf = {};
           for (const cn of names) shapeOf[cn] = shape.zh;
           let lastCoords = null, lastColors = null;
           const gRaw = new Float32Array(limit * 3);
           let rawN = 0;
+          // Incremental clustering state (see NEBULA_RECLUSTER_MIN): full
+          // k-means runs are the exception; between them new stars join the
+          // nearest surviving centroid. clusterLabels stays valid for the
+          // prefix [0, clusterN) and centroids mirror the last full run.
+          const clusterLabels = new Uint8Array(limit);
+          let clusterN = 0;
+          let centroids = null;   // Float64Array(centK * 3)
+          let centK = 0;
+          let newSince = 0;       // stars cheap-assigned since the last full run
+          const colorsBuf = [];   // reused across chunks to avoid per-chunk allocs
+          const kFor = (n) => Math.max(3, Math.min(NEBULA_PALETTE.length, Math.round(Math.sqrt(n / 3)) + 2));
+          const fullCluster = (coords, n) => {
+            const k = kFor(n);
+            const labs = kmeansAssign(coords, n, k);
+            clusterLabels.set(labs, 0);
+            clusterN = n;
+            // kmeansAssign returns labels only — derive centroid positions
+            // from the fresh partition so the cheap path has something to
+            // assign against.
+            const sums = new Float64Array(k * 3);
+            const counts = new Uint32Array(k);
+            for (let i = 0; i < n; i++) {
+              const L = labs[i];
+              sums[L * 3] += coords[i * 3];
+              sums[L * 3 + 1] += coords[i * 3 + 1];
+              sums[L * 3 + 2] += coords[i * 3 + 2];
+              counts[L]++;
+            }
+            centroids = new Float64Array(k * 3);
+            for (let c = 0; c < k; c++) {
+              if (counts[c]) {
+                centroids[c * 3] = sums[c * 3] / counts[c];
+                centroids[c * 3 + 1] = sums[c * 3 + 1] / counts[c];
+                centroids[c * 3 + 2] = sums[c * 3 + 2] / counts[c];
+              }
+            }
+            centK = k;
+            newSince = 0;
+          };
           const projectChunk = async (pts) => {
             try {
               if (cancelled()) return;
@@ -2059,14 +2299,34 @@ window.__ModuleLoader__.load({
               rawN = pts.length;
               const coords = new Float32Array(rawN * 3);
               for (let i = 0; i < coords.length; i++) coords[i] = gRaw[i];
-              const k = Math.max(3, Math.min(NEBULA_PALETTE.length, Math.round(Math.sqrt(rawN / 3)) + 2));
-              const labels = kmeansAssign(coords, rawN, k);
-              const colors = makeStarColors(labels, rawN, k);
+              const k = kFor(rawN);
+              if (!centroids || centK !== k || newSince >= Math.max(NEBULA_RECLUSTER_MIN, rawN >> 1)) {
+                fullCluster(coords, rawN);
+              } else {
+                // Cheap path: assign only the new stars to the nearest
+                // surviving centroid (O(k) per star, no Lloyd iterations).
+                for (let i = clusterN; i < rawN; i++) {
+                  let best = 0, bestD = Infinity;
+                  for (let c = 0; c < centK; c++) {
+                    const dx = gRaw[i * 3] - centroids[c * 3];
+                    const dy = gRaw[i * 3 + 1] - centroids[c * 3 + 1];
+                    const dz = gRaw[i * 3 + 2] - centroids[c * 3 + 2];
+                    const dd = dx * dx + dy * dy + dz * dz;
+                    if (dd < bestD) { bestD = dd; best = c; }
+                  }
+                  clusterLabels[i] = best;
+                }
+                clusterN = rawN;
+                newSince += m;
+              }
+              const colors = makeStarColors(clusterLabels, rawN, centK, colorsBuf);
               lastCoords = coords; lastColors = colors;
               uProgress(rawN);
               commit({ points: pts, truncated: false, coords, colors, collOf, shapeOf });
               uPhase('ready');
             } catch (err) {
+              // A superseded load must not overwrite the live load's status.
+              if (cancelled()) return;
               // Surface streaming failures on-screen instead of dying silently.
               uStreaming(false);
               uError('渲染分块失败：' + ((err && err.message) || String(err)));
@@ -2133,8 +2393,9 @@ window.__ModuleLoader__.load({
           if (cancelled()) return;
           uStreaming(false);
           if (points.length === 0) {
-            // Distinguish "really empty" from "has points but vectors unreadable".
-            // Probe one small page so the message can say what came back.
+            // Distinguish "really empty" from "collection claims points but
+            // scroll returns nothing". Probe one small page so the message
+            // can say what came back.
             const probeName = names[0];
             let totalCount = null;
             let diag = '';
@@ -2143,16 +2404,10 @@ window.__ModuleLoader__.load({
               totalCount = d && typeof d.points_count === 'number' ? d.points_count : null;
             } catch { /* detail failure keeps the generic empty message */ }
             try {
-              const probe = await apiPostTimeout(config, '/collections/' + encodeURIComponent(probeName) + '/points/scroll', { limit: 3, with_payload: false, with_vector: true }, PAGE_TIMEOUT_MS);
+              const probe = await apiPostTimeout(config, '/collections/' + encodeURIComponent(probeName) + '/points/scroll', { limit: 3, with_payload: false, with_vector: false }, PAGE_TIMEOUT_MS);
               const pp = (probe && probe.points) || [];
               if (pp.length === 0) diag = '探针：scroll 返回 0 点';
-              else {
-                const v = pp[0].vector;
-                const shape = Array.isArray(v) ? 'array(' + v.length + ')'
-                  : v && typeof v === 'object' ? 'object(' + Object.keys(v).join(',') + ')'
-                  : String(v === undefined ? 'undefined' : typeof v);
-                diag = '探针：' + pp.length + ' 点，向量字段=' + shape;
-              }
+              else diag = '探针：scroll 返回 ' + pp.length + ' 点';
             } catch (pe) { diag = '探针失败：' + ((pe && pe.message) || String(pe)); }
             if (cancelled()) return;
             commit({ points, truncated, coords: null, colors: null, totalCount, diag, collOf });
@@ -2162,8 +2417,16 @@ window.__ModuleLoader__.load({
           uPhase('computing');
           await tick();
           // Final layout = the streamed galaxy positions; nothing re-flows.
-          const coords = lastCoords;
-          commit({ points, truncated, coords, colors: lastColors, collOf, shapeOf });
+          // If the tail stars were cheap-assigned to stale centroids, run one
+          // last full cluster so the finished galaxy gets a clean partition —
+          // the same quality the old per-chunk behavior ended on, now paid
+          // exactly once instead of on every chunk.
+          let coords = lastCoords, finalColors = lastColors;
+          if (coords && newSince > 0) {
+            fullCluster(coords, points.length);
+            finalColors = makeStarColors(clusterLabels, points.length, centK);
+          }
+          commit({ points, truncated, coords, colors: finalColors, collOf, shapeOf });
           uPhase('ready');
         } catch (e) {
           if (cancelled()) return;
@@ -2182,7 +2445,9 @@ window.__ModuleLoader__.load({
         if (v === limit) return;
         setLimit(v);
         writeConfig(Object.assign(readConfig(), { nebulaPoints: v }));
-        if (sel.length !== 0) loadCollection(sel);
+        // Pass the new amount explicitly: the state update above has not been
+        // applied yet, so `limit` inside loadCollection is still the old one.
+        if (sel.length !== 0) loadCollection(sel, v);
       };
 
       React.useEffect(() => {
@@ -2234,7 +2499,7 @@ window.__ModuleLoader__.load({
 
       const runSearch = async () => {
         if (query.trim() === '' || searching || sel.length === 0) return;
-        setSearching(true); setSearchError(null); setHitIds(null);
+        setSearching(true); uSearchError(null); uHits(null);
         try {
           const vector = await embedText(config, query);
           // Search every selected collection and merge the hits.
@@ -2248,10 +2513,10 @@ window.__ModuleLoader__.load({
           if (data && data.points) {
             data.points.forEach((p, i) => { if (ids.has(String(p.id))) indexSet.add(i); });
           }
-          setHitIds(indexSet);
-          if (indexSet.size === 0) setSearchError(t('noResults'));
+          uHits(indexSet);
+          if (indexSet.size === 0) uSearchError(t('noResults'));
         } catch (e) {
-          setSearchError(e && e.message === 'NEED_EMB_CONFIG' ? t('searchNeedsEmb')
+          uSearchError(e && e.message === 'NEED_EMB_CONFIG' ? t('searchNeedsEmb')
             : (e && e.message) || String(e));
         } finally {
           setSearching(false);
@@ -2421,7 +2686,7 @@ window.__ModuleLoader__.load({
         : phase === 'computing' ? h('div', { style: Object.assign({}, muted, { padding: 16 }) }, t('nebulaComputing'))
         : data && data.points.length === 0
           ? h('div', { style: Object.assign({}, muted, { padding: 16 }) },
-            data.totalCount != null && data.totalCount > 0 ? t('nebulaNeedVector') : t('nebulaEmpty'),
+            data.totalCount != null && data.totalCount > 0 ? t('nebulaNoData') : t('nebulaEmpty'),
             data.totalCount != null ? h('div', { style: { marginTop: 4 } }, '总点数：' + data.totalCount) : null,
             data.diag ? h('div', { style: { marginTop: 4, opacity: 0.85 } }, data.diag) : null)
         : null;
@@ -2473,6 +2738,8 @@ window.__ModuleLoader__.load({
       },
         h('div', {
           onPointerDown: onBubbleHandleDown('move'),
+          onPointerMove: onBubbleHandleMove,
+          onPointerUp: onBubbleHandleUp,
           style: {
             display: 'flex', alignItems: 'center', gap: 8, cursor: 'move',
             padding: '8px 10px', borderBottom: '1px solid var(--dsw-alias-border-l3)', flexShrink: 0,
@@ -2529,7 +2796,7 @@ window.__ModuleLoader__.load({
             data && data.coords
               ? h(NebulaCanvas, {
                 coords: data.coords, colors: data.colors, hitIds, selected,
-                onPickRef: pickRef,
+                onPickRef: pickRef, spin: config.nebulaSpin,
               })
               : null,
             // Elliptical vignette into the host frame (same bg token the host

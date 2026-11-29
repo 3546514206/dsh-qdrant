@@ -6,10 +6,10 @@
 
 `dsh-qdrant` 是一个 **DSH bundle 插件**：在 DSH 里充当 Qdrant 向量数据库的可视化客户端，目标是替代 Qdrant 自带 web ui。
 
-当前进度（v0.3.0，build 20261129-19 已安装验证）：
+当前进度（v0.4.0，build 20261129-27 已重载；自转 / 审查修复 / 相机钳制 / 增量聚类四批改动均未提交，等用户验证后打包提交）：
 
 - ✅ 右侧栏入口（Guide 卡片 + 独立 tab，芯片带品牌红图标）
-- ✅ 设置页：三张独立卡片——「Qdrant 设置」（Base URL + Token）、「Embedding 服务」（协议 + URL + 模型名 + Token）、「星云视图」（点数配额），各自独立的保存 / 测试按钮，状态互不干扰
+- ✅ 设置页：三张独立卡片——「Qdrant 设置」（Base URL + Token）、「Embedding 服务」（协议 + URL + 模型名 + Token）、「星云视图」（点数配额 + 星系自转速度），各自独立的保存 / 测试按钮，状态互不干扰
 - ✅ Embedding 协议可选：OpenAI 兼容（`/embeddings`）、Ollama（`/api/embed`）、Ollama 旧版（`/api/embeddings`），下拉切换；三种协议各自独立拼请求体与解析响应（旧版用 `prompt`，新版用 `input`）
 - ✅ 未配置时右侧栏显示友好提示
 - ✅ 集合列表（含点数）+ 新建集合（名称/维度/距离度量）
@@ -18,8 +18,11 @@
 - ✅ 向量查看：「显示向量」开关，scroll 带 `with_vector`（超长截断显示维度）
 - ✅ payload 过滤：`字段=值` 格式，多条件 `&&` 连接，值自动识别数字/布尔/字符串；对样例与搜索同时生效
 - ✅ 向量搜索：文字 → Embedding 服务 → Qdrant `points/search`，Top-10（id + 相似度 + payload）；未配置 Embedding 服务时显示提示而非报错
-- ✅ 星云会话视图（`conversation.view` slot，id `qdrant-nebula`，order 20 → 排在对话/轨迹之后）：多集合合并渲染（预算按各集合实际点数比例分配，总数恰好落在配额内）、30 种星系形状可切换（默认经典棒旋）、流式加载（第一帧即最终形状，不变形）、恒星光谱配色 + 填充星芒画法、拖拽旋转/滚轮缩放/悬停高亮/点选浮动气泡（payload 段落化、时间格式化、可拖可缩）、语义搜索命中发光、浅色主题自动调柔、四周渐变过渡带、会话内持久（切页签不丢、进度不中断）
+- ✅ 星云会话视图（`conversation.view` slot，id `qdrant-nebula`，order 20 → 排在对话/轨迹之后）：多集合合并渲染（预算按各集合实际点数比例分配，总数恰好落在配额内）、30 种星系形状可切换（默认经典棒旋）、星系绕中心轴差速自转（核快缘慢，速度可在设置页调）、流式加载（第一帧即最终形状，不变形）、恒星光谱配色 + 填充星芒画法、拖拽旋转/滚轮缩放/悬停高亮/点选浮动气泡（payload 段落化、时间格式化、可拖可缩）、语义搜索命中发光、浅色主题自动调柔、四周渐变过渡带、会话内持久（切页签不丢、进度不中断、数据与搜索结果都跟着走桥）
+- ✅ 星云只拉点 id（`with_vector: false`）：星星坐标来自星系形状采样器，向量不参与渲染，也不传输
 - ✅ 星云点数双字段：设置页「点数配额」（`nebulaMaxPoints`）与工具栏「本次加载数」（`nebulaPoints`），实际加载量 = 两者取小
+- ✅ 渲染健壮性（build 20261129-26）：星点越过相机平面时投影 depth 夹取 ≥0.05，`g.arc` 的 IndexSizeError 整类绝迹（实证：spiral-sa 核球大，采样点能甩到 DIST=3.2 之外）
+- ✅ 增量聚类（build 20261129-27）：流式加载不再每块全量重跑 k-means，新星就近认领簇心、攒够阈值才整体重算——万点级加载从「每块百万次距离运算」降到全程个位数次全量（见四、渲染管线）
 - 🔴 星丝（相似度连线）已按用户要求整体移除：星系形状本身已表达结构，线条从中心放射像辐条。相关代码（buildEdges / S.edges / S.deg / S.edgeFlow / 渐变描边）已清干净，不要再加回来
 - ⬜ 待做：搜索结果展开详情、多向量名（named vectors）支持、集合配置修改
 
@@ -42,6 +45,7 @@ dsh-qdrant/
 ├── client.js           # 全部客户端 UI（见下）
 ├── galaxy-samplers.js  # 星系形状 3D 采样器（ESM 源文件；client.js 内联了同一份代码）
 ├── test-galaxy-samplers.js  # 采样器自测脚本：node test-galaxy-samplers.js
+├── BUGLIST.md          # 已修复 bug 台账（仓库文档，同 AGENTS.md 不入 bundle files）
 ├── locale/en.json      # 英文文案 + meta.title/description/detail
 ├── locale/zh.json      # 中文文案 + meta.title/description/detail
 ├── icon.svg            # Qdrant 官方标志（Simple Icons，CC0；品牌红 #DC244C）
@@ -51,13 +55,15 @@ dsh-qdrant/
     └── galaxy-samplers-selftest.txt  # 采样器自测输出留档
 ```
 
+- **BUGLIST.md（bug 台账）**：记录至今**所有明确修复成功**的 bug——现象、根因、修复方法、经验启发，`B01` 起全局编号。用法：①改某块代码前先扫相关条目，避免复踩已修过的坑；②修完新 bug **立即补录**（编号顺延）；③它是具体案例复盘，第五节「已知坑」是从案例提炼的流程规则，两者互为索引——已知坑里每条实证规则都能在 BUGLIST.md 找到对应案例（如 HMR 崩溃 = B03，桥 = B06，白名单 = B11，浅色模式 = B18）。
+
 `files` 数组必须包含以上全部文件，新增文件后要同步加进去。`galaxy-samplers.js` 是采样器的**源文件**（ESM，带 `export`），client.js 里是去掉 `export` 后的内联副本——改采样器时两边都要同步，别只改一处。
 
 ## 四、client.js 关键契约（勿改结构，只按此模式扩展）
 
 - 模块加载：`window.__ModuleLoader__.load({ id: 'dsh-qdrant', factory(require) {...} })`；React 从模块表 `require('react')`，UI 全部用 `React.createElement`（别名 `h`），**无 JSX、无构建步骤、零依赖**。factory 顶部有 build 标记 console.log，「加载中」文案也带 build 号——浏览器端代码版本靠 UI 上的版本号分辨（用户打不开 devtools）。
 - 常量：`NS='qdrant'`（locale namespace）、`TAB_ID='dsh-qdrant'`、`KIND='qdrant'`、`STORE_KEY='dsh-qdrant.connection'`、`BRAND='#DC244C'`。
-- 配置对象（localStorage key `dsh-qdrant.connection`）字段：`baseUrl` / `token`（Qdrant）+ `embUrl` / `embModel` / `embKey` / `embProto`（Embedding，协议取值 `openai` | `ollama` | `ollama-legacy`）+ `nebulaMaxPoints`（设置页点数配额）/ `nebulaPoints`（工具栏本次加载数）/ `nebulaCollections`（勾选的集合名数组）/ `nebulaShape`（星系形状 id）。`readConfig`/`writeConfig` 整体读写 localStorage；`writeConfig` 派发 `CustomEvent(STORE_KEY)`，`QdrantBody` 与 `NebulaView` 监听即时刷新。设置页三区块各自 `writeConfig(Object.assign(readConfig(), { 本区块字段 }))`，避免覆盖其他区块。
+- 配置对象（localStorage key `dsh-qdrant.connection`）字段：`baseUrl` / `token`（Qdrant）+ `embUrl` / `embModel` / `embKey` / `embProto`（Embedding，协议取值 `openai` | `ollama` | `ollama-legacy`）+ `nebulaMaxPoints`（设置页点数配额）/ `nebulaPoints`（工具栏本次加载数）/ `nebulaCollections`（勾选的集合名数组）/ `nebulaShape`（星系形状 id）/ `nebulaSpin`（星系自转速度，0–4，默认 1，0 = 不转）。`readConfig`/`writeConfig` 整体读写 localStorage；**`readConfig` 是白名单式的——任何被写入的 key 都必须同时在 `readConfig` 的 empty 与 parsed 分支里放行，否则该字段会被静默丢弃**（历史上 `nebulaShape`/`nebulaCollections` 就是这么丢的，形状下拉从未生效）。`writeConfig` 派发 `CustomEvent(STORE_KEY)`，`QdrantBody` 与 `NebulaView` 监听即时刷新。设置页三区块各自 `writeConfig(Object.assign(readConfig(), { 本区块字段 }))`，避免覆盖其他区块。
 - `apply(ctx)` 里每个注册都包在 `ctx.effect(fn, '描述')` 中，共 7 个：
   1. `ctx.locale.register(NS, {zh, en})`
   2. 注入按钮按压反馈样式（`.dshq-btn` 单条 `<style>`，卸载时移除）——inline style 表达不了 `:hover/:active`
@@ -79,6 +85,11 @@ dsh-qdrant/
 - payload 过滤：`parseFilter(text)`（`字段=值 && …`，true/false → boolean、纯数字 → number，其余 string），非法格式抛中文错误直接显示。
 - 集合点数：`fetchCounts` 用 3 并发 worker 池批量拉详情，结果缓存在模块级 `countCache`（key `baseUrl|name`），`CollectionList` 刷新时 `countCache.clear()`；新增列表类 UI 沿用这套缓存，不要每行各发一个请求。
 - 样式全部 inline + DSH 主题 token（`--dsw-alias-label-primary/secondary/tertiary`、`--dsw-alias-bg-layer-1`、`--dsw-alias-border-l3`、`--dsw-alias-interactive-bg-hover`、`--dsw-radius-xl`），新增 UI 必须继续用 token，不写死颜色（品牌红图标与语义色例外：成功绿 #2e8b46、错误红 #d0453c）。
+- 星云渲染管线（改引擎 / 聚类前必读）：
+  - **采样**：每次加载重掷种子 `mulberry32((Date.now() ^ hashStr(names.join('|') + limit)) >>> 0)`，逐块 `sampler(shape.params, m, galaxyRand)` 追加进 `gRaw`（Float32Array(limit*3)）。注意「坐标尺度约 [-1,1]」的注释对 **spiral-sa 不成立**（bulge=0.9 的核球高斯 3σ 尾巴实测可到模长 3.6）。
+  - **投影**：`DIST=3.2, FOV=2.0`；`depth = DIST - z2` **必须夹取**——现行 `if (!(depth > 0.05)) depth = 0.05;`（负数 / 零 / NaN 一并吞掉），否则 pers/rad 变负、`g.arc` 抛 IndexSizeError。夹取后星点落画布外被裁掉（物理正确）。别删这行。
+  - **聚类（增量，build 20261129-27）**：`kmeansAssign` 未动（只返回 labels，无质心）；`fullCluster` 跑全量后**从分区反推质心**存 `centroids`；每块判定 `!centroids || centK !== kFor(rawN) || newSince >= Math.max(NEBULA_RECLUSTER_MIN /*512*/, rawN >> 1)`，不满足走廉价路径（新星 `kFor` 就近认领质心，读 gRaw，O(k)/点）。`makeStarColors(labels, n, k, out)` 第 4 参可选复用输出数组（流式传 `colorsBuf`），每块仍全量刷色（O(n) 轻量，不是瓶颈）。加载收尾若 `newSince > 0` 补一次全量，保证最终分区干净。
+  - **自转**：`SPIN_BINS=64 / SPIN_PERIOD=240 / SPIN_DIFF=0.05`，相位增量累加 + dt 钳制 0.25s；降帧自适应 `Math.max(ANIM_MIN_MS, n*1000/200000)`；draw() 抛错要 try/catch（否则画布静默冻结）。
 
 ## 五、核对 API 契约的方法（改动前必做）
 
@@ -93,9 +104,11 @@ export ELECTRON_RUN_AS_NODE=1
 
 已知坑：
 
+- **修复过的 bug 的完整案例复盘在 `BUGLIST.md`（B01 起编号，含根因链、修复代码与验证方法）**：遇到类似现象先查它再动手；本节是从案例提炼的规则，两者互为索引（HMR 崩溃 = B03，桥 = B06，白名单吞字段 = B11，浅色模式 = B18）。
 - `cordis_inspect_query` 的 `input` 参数传不进去（一直报 "input" must be an object），只能省略 input，所以无法按 name 过滤 Config 列表或带 root 查 Slots。
 - 浏览器访问 GUI 需要认证，agent 无法直接目视验证界面；UI 验证靠用户确认（loading 文案里的 build 号是主要手段）。
 - Windows 下 ssh 远程命令含引号/管道会被吞：复杂远程脚本先 base64 编码，远端 `echo <b64> | base64 -d | bash`。
+- **星云视图的跨页签状态必须走 `nebulaNotify` 桥，不能用组件闭包里的 setter（2026-11-29 实证）**：会话视图组件在切页签（对话 / 轨迹 / 星云）时会卸载再挂载，新旧是两个不同的 React 实例；而星云的数据加载是异步循环，组件卸载后**仍会继续跑**。凡是「用户切走也要继续、并且切回来要立刻看到」的状态（data / phase / progress / streaming / error / hits / searchError），统一走模块级 `nebulaNotify`（client.js:579 定义，NebulaView 每次渲染把 setter 注册进去、卸载时置 null）转发给**当前挂载的实例**，同时写 `nebulaCache` 供下次挂载取初值。桥对象的完整键（client.js:2152 `const mine = {...}`）：`setPhase / setProgress / setStreaming / setLoadError / setNebulaData / setNebulaHits / setNebulaSearchError`——新增跨实例状态时同步扩这个对象和 `nebulaCache` 字段。commit 写数据的原则（client.js:2200）：有桥走桥、无桥且实例存活走本地 setData、否则只写缓存；旧实例 cleanup 只在 `nebulaNotify === mine` 时才置 null（防止打死新实例的桥）。踩过的坑：结果直接调「发起那次加载的实例」的 `setData`（闭包绑定）→ 卸载后写入被 React 丢弃 → 用户看到「切走再切回：进度在涨（进度走桥）但星星不实时长（数据走闭包，被丢弃），再切一次星星暴增（新实例读到已攒满的缓存）」。同理，任何新加的跨实例状态都要先想清楚"没人挂载时它去哪"。
 - **client.js 多步编辑会触发渲染进程崩溃（2026-11-29 实证）**：DSH 客户端带 HMR，client.js 每次落盘都会被立即热加载进浏览器。把一次改动拆成多个 edit 分步落盘时，「半成品」中间态（语法残缺、声明重复）会被原样推给渲染进程。语法错误叠加星云大集合渲染的内存压力，曾直接 crash 掉 renderer（崩溃日志 `logs\crash-*.log` 里留下 `missing ) after argument list` 等半成品报错）。规避：①小改动尽量一次性写入（先想好完整代码，一次 edit 完成）；②连续多处改动（涉及同一文件多个 edit 才能自洽的），先 `plugin_manager set_plugin 'include:qdrant' false` 禁用插件，改完全部编辑后再启用；③绝不在用户正在拉取数据时重载（会杀掉拉取进度，另见既有教训）。
 
 ## 六、安装 / 重载 / 验证流程
@@ -112,5 +125,9 @@ export ELECTRON_RUN_AS_NODE=1
 - token 在 web 存储层（同 origin 代码可见）；若用户要求更严，可迁移到 Host 侧 bundle config。环境变量兜底不可行（web 客户端读不到宿主 `process.env`，除非做 RPC 桥接），已删除。
 - 服务器资源有限（4 核 / 4G 内存）：embedding 容器用 onnx 引擎 + `--permissive-cors` 部署，模型加载约占 1.5G；更换更大模型前先看内存余量。
 - payload 过滤只对已建索引字段高效；样例列表固定 10 条，无分页。
-- 星云视图吃服务端带宽：每点向量约 10KB，一次拉取上限 = 「本次加载数」与「点数配额」取小，超过 50 万会在浏览器侧内存不足（已做预检拦截）。Qdrant 读向量的速度瓶颈在服务端内存——向量被换进 swap 时会慢到几十倍，看着像插件卡住，排查先看服务端 `free -h`。
-- 星云形状是「按集合语义排序后映射到形态采样点」，形状随机种子每次加载重掷；因此同一批点在两次加载里位置不同，但语义邻接关系保持。
+- 星云视图**不拉向量**（build 20261129-25 起）：scroll 只取点 id（`with_vector: false`），星星坐标来自星系形状采样器，向量一次都没被用到。瓶颈演变：服务端读向量（swap 时慢几十倍）→ 客户端逐块全量 k-means（build 20261129-27 改增量聚类：新星就近认领簇心、攒够 512 或半量才整体重算，见四、渲染管线）→ 现在剩余瓶颈是**每块的画布重绘**（排序 + 重画全部星点，这是「新星星出现」本身要花的）。一次拉取上限 = 「本次加载数」与「点数配额」取小，超过 50 万会做预检拦截。
+- 星系采样器里**只有 spiral-sa（核球主导盘星系）的坐标能越过相机平面**（bulge=0.9 核球高斯尾巴，实测模长最大 3.6 > DIST 3.2）；投影处已有 depth 夹取兜底（build 20261129-26），但给它新增采样逻辑或调大 bulge 时要记得这一点。
+- 星云的点与形状是**随机种子**（每次加载重掷）映射到形态采样点的：点按 scroll 顺序排列、按形状采样点的顺序落位，所以同一批点在两次加载里位置不同。**注意：星云目前不做「按语义排序 / 用向量聚类」的语义布局**（那套 PCA + 语义排序的实现已随多星系方案一起删掉），文档里不要再这么描述。
+- 星系自转是**差速**的（核快缘慢，`SPIN_PERIOD=240` 秒/圈、`SPIN_DIFF=0.05`）：长时间挂着不动（>1 小时）旋臂会缓慢收紧；相位用增量累加 + dt 钳制，切后台标签页回来不会瞬移。
+- 自转速度设 0 只停旋转，星星的闪烁动画仍在跑（重绘循环常驻），文案已按此措辞。
+- 星云默认俯视角较低（`pitch=-0.25`），低角度下自转看起来偏"横向摆动"；把视角往上拖一点更明显。
