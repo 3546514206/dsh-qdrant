@@ -1,7 +1,7 @@
 window.__ModuleLoader__.load({
   id: 'dsh-qdrant',
   factory(require) {
-    console.log('[dsh-qdrant] client build 20261129-28 (sprite rendering)');
+    console.log('[dsh-qdrant] client build 20261129-29 (zero-count first open)');
     const React = require('react');
     const h = React.createElement;
 
@@ -34,7 +34,7 @@ window.__ModuleLoader__.load({
       storageNote: '连接信息仅保存在本机的 DSH 客户端存储中。',
       collections: '集合',
       refresh: '刷新',
-      loading: '加载中…（build 20261129-28）',
+      loading: '加载中…（build 20261129-29）',
       empty: '服务器上还没有集合。',
       fetchFail: '加载失败',
       backToList: '返回集合列表',
@@ -87,6 +87,7 @@ window.__ModuleLoader__.load({
       nebulaLoadingPoints: '拉取向量中…',
       nebulaComputing: '计算投影中…',
       nebulaEmpty: '该集合没有数据。',
+      nebulaZeroCount: '本次加载数为 0：在上方设置要拉取的点数，再点「加载」开始。',
       nebulaLimitLabel: '本次加载数',
       nebulaShapeLabel: '星系形状',
       settingsNebulaTitle: '星云视图',
@@ -175,6 +176,7 @@ window.__ModuleLoader__.load({
       nebulaLoadingPoints: 'Fetching vectors…',
       nebulaComputing: 'Projecting…',
       nebulaEmpty: 'This collection has no points.',
+      nebulaZeroCount: 'Load count is 0: set a count above, then press Load to fill the sky.',
       nebulaLimitLabel: 'Points this load',
       nebulaShapeLabel: 'Galaxy shape',
       settingsNebulaTitle: 'Nebula View',
@@ -213,8 +215,8 @@ window.__ModuleLoader__.load({
           embModel: String(parsed.embModel ?? ''),
           embKey: String(parsed.embKey ?? ''),
           embProto: parsed.embProto === 'ollama' || parsed.embProto === 'ollama-legacy' ? parsed.embProto : 'openai',
-          nebulaMaxPoints: clampMaxPoints(parsed.nebulaMaxPoints),
-          nebulaPoints: clampMaxPoints(parsed.nebulaPoints),
+          nebulaMaxPoints: clampQuota(parsed.nebulaMaxPoints),
+          nebulaPoints: clampLoadPoints(parsed.nebulaPoints),
           // Multi-collection selection, galaxy shape and spin must survive a
           // reload: readConfig used to drop them, so the shape picker and the
           // remembered collection list silently fell back to defaults.
@@ -239,7 +241,10 @@ window.__ModuleLoader__.load({
     // - `nebulaPoints` (toolbar "点数上限") is the per-load amount the user
     //   picks at operation time; each load uses min(toolbar, quota).
     const NEBULA_POINTS_QUOTA_DEFAULT = 20000;
-    const NEBULA_POINTS_DEFAULT = 1024;
+    // First-open default for the per-load amount: 0 means the nebula starts
+    // with an empty sky and loads nothing until the user sets a count and
+    // presses Load. After the first explicit load the value is remembered.
+    const NEBULA_POINTS_DEFAULT = 0;
     // Incremental clustering: a full k-means re-run is O(k^2 * n), so doing it
     // on every streamed chunk made big loads quadratic. Between full runs new
     // stars just join the nearest surviving centroid; a full re-cluster only
@@ -256,10 +261,20 @@ window.__ModuleLoader__.load({
       if (n < 0) return 0; // a negative speed means "stop", not "default"
       return Math.min(4, Math.round(n * 100) / 100);
     }
-    function clampMaxPoints(value) {
+    // Quota (settings page "点数配额"): invalid input falls back to the
+    // default quota, never below 1.
+    function clampQuota(value) {
       const n = Number(value);
-      if (!Number.isFinite(n) || n < 1) return NEBULA_POINTS_DEFAULT;
+      if (!Number.isFinite(n) || n < 1) return NEBULA_POINTS_QUOTA_DEFAULT;
       return Math.round(n); // no upper cap: what the user sets is the limit
+    }
+    // Per-load amount (toolbar "本次加载数"): 0 is a legal value (first-open
+    // default — load nothing until the user picks a count); invalid or
+    // negative input also lands on 0.
+    function clampLoadPoints(value) {
+      const n = Number(value);
+      if (!Number.isFinite(n) || n < 0) return NEBULA_POINTS_DEFAULT;
+      return Math.round(n);
     }
     function writeConfig(config) {
       window.localStorage.setItem(STORE_KEY, JSON.stringify(config));
@@ -1851,7 +1866,7 @@ window.__ModuleLoader__.load({
       const [embModel, setEmbModel] = React.useState(() => initial.embModel);
       const [embKey, setEmbKey] = React.useState(() => initial.embKey);
       const [embProto, setEmbProto] = React.useState(() => initial.embProto);
-      const [nebPoints, setNebPoints] = React.useState(() => String(clampMaxPoints(initial.nebulaMaxPoints)));
+      const [nebPoints, setNebPoints] = React.useState(() => String(clampQuota(initial.nebulaMaxPoints)));
       const [nebSpin, setNebSpin] = React.useState(() => String(clampSpin(initial.nebulaSpin)));
       // Section-scoped status: { kind: 'ok'|'error'|'busy'|'saved', text }
       const [qStatus, setQStatus] = React.useState(null);
@@ -2486,8 +2501,8 @@ window.__ModuleLoader__.load({
       const [searching, setSearching] = React.useState(false);
       const [searchError, setSearchError] = React.useState(() => nebulaCache.searchError || null);
       const [hitIds, setHitIds] = React.useState(() => nebulaCache.hits || null); // Set<number> of indices
-      const [limit, setLimit] = React.useState(() => Math.min(clampMaxPoints(config.nebulaPoints), clampMaxPoints(config.nebulaMaxPoints)));
-      const [limitText, setLimitText] = React.useState(() => String(Math.min(clampMaxPoints(config.nebulaPoints), clampMaxPoints(config.nebulaMaxPoints))));
+      const [limit, setLimit] = React.useState(() => Math.min(clampLoadPoints(config.nebulaPoints), clampQuota(config.nebulaMaxPoints)));
+      const [limitText, setLimitText] = React.useState(() => String(Math.min(clampLoadPoints(config.nebulaPoints), clampQuota(config.nebulaMaxPoints))));
       const [shapeId, setShapeId] = React.useState(() => {
         const s = readConfig().nebulaShape;
         return typeof s === 'string' && GALAXY_SHAPES.some((x) => x.id === s) ? s : 'barred-sbb';
@@ -2508,7 +2523,7 @@ window.__ModuleLoader__.load({
       // persisted per-load amount changes; the effective limit is always
       // min(per-load amount, quota).
       React.useEffect(() => {
-        const v = Math.min(clampMaxPoints(config.nebulaPoints), clampMaxPoints(config.nebulaMaxPoints));
+        const v = Math.min(clampLoadPoints(config.nebulaPoints), clampQuota(config.nebulaMaxPoints));
         setLimit(v);
         setLimitText(String(v));
       }, [config.nebulaMaxPoints, config.nebulaPoints]);
@@ -2590,18 +2605,30 @@ window.__ModuleLoader__.load({
         const uProgress = (v) => { nebulaCache.progress = v; if (nebulaNotify) nebulaNotify.setProgress(v); };
         const uStreaming = (v) => { nebulaCache.streaming = v; if (nebulaNotify) nebulaNotify.setStreaming(v); };
         const uError = (v) => { nebulaCache.error = v; if (nebulaNotify) nebulaNotify.setLoadError(v); };
-        uPhase('loading'); uProgress(0); uStreaming(true); uError(null);
-        setData(null); setSelected(-1); uHits(null); uSearchError(null);
-        setSelectedPayload(null); setPayloadLoading(false);
         // Toolbar per-load amount. commitLimit() hands over the freshly typed
         // value explicitly: setLimit() is async, so the state snapshot in this
         // closure would still be the OLD number when the reload starts.
         const requested = (explicitLimit !== undefined && explicitLimit !== null) ? explicitLimit : limit;
+        // A per-load amount of 0 (the first-open default) means "start empty":
+        // reset to a clean idle state and skip the fetch entirely — the user
+        // picks a count and loads when they want the sky filled.
+        if (requested <= 0) {
+          uPhase('idle'); uProgress(0); uStreaming(false); uError(null);
+          // Clear the session cache too: the next mount must not resurrect
+          // the old cloud when the user has explicitly zeroed the count.
+          nebulaCache.data = null;
+          setData(null); setSelected(-1); uHits(null); uSearchError(null);
+          setSelectedPayload(null); setPayloadLoading(false);
+          return;
+        }
+        uPhase('loading'); uProgress(0); uStreaming(true); uError(null);
+        setData(null); setSelected(-1); uHits(null); uSearchError(null);
+        setSelectedPayload(null); setPayloadLoading(false);
         try {
           // Effective per-load limit = toolbar amount clamped by the quota
           // (settings page). Quota is the max the user allows; the toolbar
           // picks how much this load actually fetches.
-          const limit = Math.min(requested, clampMaxPoints(readConfig().nebulaMaxPoints));
+          const limit = Math.min(requested, clampQuota(readConfig().nebulaMaxPoints));
           // Preflight: fail fast on limits that cannot be processed in a
           // reasonable time. Vectors are not fetched, but the client still
           // samples the galaxy shape and re-runs spatial clustering per
@@ -2837,8 +2864,8 @@ window.__ModuleLoader__.load({
       const commitLimit = () => {
         // Toolbar value = per-load amount; it cannot exceed the quota set on
         // the settings page.
-        const quota = clampMaxPoints(readConfig().nebulaMaxPoints);
-        const v = Math.min(clampMaxPoints(Number(limitText)), quota);
+        const quota = clampQuota(readConfig().nebulaMaxPoints);
+        const v = Math.min(clampLoadPoints(Number(limitText)), quota);
         setLimitText(String(v));
         if (v === limit) return;
         setLimit(v);
@@ -3082,6 +3109,8 @@ window.__ModuleLoader__.load({
         : phase === 'loading' ? h('div', { style: Object.assign({}, muted, { padding: 16 }) },
           t('nebulaLoadingPoints') + (progress > 0 ? ' ' + progress : ''))
         : phase === 'computing' ? h('div', { style: Object.assign({}, muted, { padding: 16 }) }, t('nebulaComputing'))
+        : data === null && !streaming && phase !== 'loading' && phase !== 'computing' && limit <= 0
+          ? h('div', { style: Object.assign({}, muted, { padding: 16 }) }, t('nebulaZeroCount'))
         : data && data.points.length === 0
           ? h('div', { style: Object.assign({}, muted, { padding: 16 }) },
             data.totalCount != null && data.totalCount > 0 ? t('nebulaNoData') : t('nebulaEmpty'),
