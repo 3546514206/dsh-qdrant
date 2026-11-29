@@ -1,7 +1,7 @@
 window.__ModuleLoader__.load({
   id: 'dsh-qdrant',
   factory(require) {
-    console.log('[dsh-qdrant] client build 20261129-27 (incremental clustering)');
+    console.log('[dsh-qdrant] client build 20261129-28 (sprite rendering)');
     const React = require('react');
     const h = React.createElement;
 
@@ -34,7 +34,7 @@ window.__ModuleLoader__.load({
       storageNote: '连接信息仅保存在本机的 DSH 客户端存储中。',
       collections: '集合',
       refresh: '刷新',
-      loading: '加载中…（build 20261129-27）',
+      loading: '加载中…（build 20261129-28）',
       empty: '服务器上还没有集合。',
       fetchFail: '加载失败',
       backToList: '返回集合列表',
@@ -601,9 +601,13 @@ window.__ModuleLoader__.load({
       const bl = Math.round(Math.min(255, (a[2] + (b[2] - a[2]) * f) * lum));
       return 'rgb(' + r + ',' + g + ',' + bl + ')';
     }
-    function makeStarColors(labels, n, k, out) {
+    function makeStarColors(labels, n, k, out, from) {
       const colors = out || new Array(n);
-      for (let i = 0; i < n; i++) {
+      // `from` paints only the [from, n) suffix — the streaming cheap path
+      // passes how many leading stars kept their labels (their color strings
+      // are identical anyway: same formula, same inputs), so each chunk
+      // rebuilds only the newcomers. Omit it for a full pass.
+      for (let i = from || 0; i < n; i++) {
         const h = ((i * 40503) % 997) / 997;
         const h2 = ((i * 653573) % 887) / 887;
         // cluster semantic position biases the spectral band; jitter spreads it
@@ -618,6 +622,113 @@ window.__ModuleLoader__.load({
       '#aecbff', '#e8ecff', '#cfe4ff', '#fff2d5',
       '#ffd9a0', '#fff6e0', '#ffb46b', '#ff9d7a',
     ];
+
+    // ------------------------------------------------- nebula: sprite kit
+    // Glow+core and diffraction spikes are radially symmetric per (color
+    // bucket, spike variant), so they pre-render into offscreen sprites at
+    // setData time and become one/two drawImage calls per star per frame.
+    // The paint formulas are exactly the ones of the per-star path they
+    // replace: glow at globalAlpha 0.18 with radius 1.7*rad, core with
+    // radius 0.75*rad, spikes filled as one path at alpha*0.45. Each entry
+    // keeps a small mip pyramid (reference radii halving) so every
+    // drawImage scales a near-native image instead of a ~70x downscaled
+    // one — keeps star cores crisp and shimmer-free under twinkle.
+    const NB_GLOW_R0 = [64, 32, 16, 8, 4, 2];        // glow reference radii
+    const NB_GLOW_CELL = [220, 111, 57, 30, 16, 9];  // half-cell >= r0*1.7
+    const NB_SPIKE_R0 = [10, 5, 2.5, 1.25];          // spike reference radii
+    const NB_SPIKE_CELL = [80, 42, 22, 12];          // half-cell >= r0*3.82
+    const NB_SPIKE_MAINF = new Float64Array(64);     // 2.6 + 1.3*hsh3 per bucket
+    const NB_PAL_MAX = 24;                           // color buckets
+    const NB_PAL_REBUILD_D2 = 256;                   // 16^2 weighted RGB dist
+    const NB_SORT_MS = 300;                          // painter-order cadence while spinning
+    const NB_F64 = new Float64Array(1);
+    const NB_U32 = new Uint32Array(NB_F64.buffer);   // little-endian bit overlay
+    const NB_CNT = new Uint32Array(256);             // radix counting scratch
+    for (let vi = 0; vi < 64; vi++) {
+      NB_SPIKE_MAINF[vi] = 2.6 + 1.3 * (((vi >> 3) & 7) + 0.5) / 8;
+    }
+    // Formerly a closure rebuilt every frame; the diamond math is identical.
+    function nbSparkPath(q, ox, oy, ang, L, wv) {
+      const c = Math.cos(ang), s = Math.sin(ang);
+      q.moveTo(ox + c * L, oy + s * L);
+      q.lineTo(ox - s * wv, oy + c * wv);
+      q.lineTo(ox - c * L, oy - s * L);
+      q.lineTo(ox + s * wv, oy - c * wv);
+      q.closePath();
+    }
+    // Parse a color into buf[i3..i3+2]. Engine colors are rgb(); hsl()
+    // accepted defensively. Unparseable -> neutral gray (never hit).
+    function nbParseColor(c, buf, i3) {
+      if (typeof c === 'string' && c.charCodeAt(0) === 104) { // 'h' of hsl(
+        const m = /hsl\(\s*([\d.]+)[,\s]+([\d.]+)%[,\s]+([\d.]+)%\s*\)/.exec(c);
+        if (m) {
+          const hh = ((+m[1] % 360) + 360) % 360;
+          const ss = Math.max(0, Math.min(100, +m[2])) / 100;
+          const ll = Math.max(0, Math.min(100, +m[3])) / 100;
+          const q2 = ll < 0.5 ? ll * (1 + ss) : ll + ss - ll * ss;
+          const p2 = 2 * ll - q2;
+          const t2 = (tt) => {
+            if (tt < 0) tt += 1; if (tt > 1) tt -= 1;
+            if (tt < 1 / 6) return p2 + (q2 - p2) * 6 * tt;
+            if (tt < 1 / 2) return q2;
+            if (tt < 2 / 3) return p2 + (q2 - p2) * (2 / 3 - tt) * 6;
+            return p2;
+          };
+          buf[i3] = Math.round(t2(hh / 360 + 1 / 3) * 255);
+          buf[i3 + 1] = Math.round(t2(hh / 360) * 255);
+          buf[i3 + 2] = Math.round(t2(hh / 360 - 1 / 3) * 255);
+          return true;
+        }
+      }
+      const m2 = /(\d+)[,\s]+(\d+)[,\s]+(\d+)/.exec(typeof c === 'string' ? c : '');
+      if (!m2) { buf[i3] = 128; buf[i3 + 1] = 128; buf[i3 + 2] = 128; return false; }
+      buf[i3] = Math.min(255, +m2[1]);
+      buf[i3 + 1] = Math.min(255, +m2[2]);
+      buf[i3 + 2] = Math.min(255, +m2[3]);
+      return true;
+    }
+    function nbBuildGlowMips(color) {
+      const out = new Array(NB_GLOW_R0.length);
+      for (let m = 0; m < NB_GLOW_R0.length; m++) {
+        const r0 = NB_GLOW_R0[m], cell = NB_GLOW_CELL[m];
+        const c = document.createElement('canvas');
+        c.width = cell; c.height = cell;
+        const q = c.getContext('2d');
+        const ctr = cell / 2;
+        q.fillStyle = color;
+        q.globalAlpha = 0.18;
+        q.beginPath(); q.arc(ctr, ctr, r0 * 1.7, 0, 6.2832); q.fill();
+        q.globalAlpha = 1;
+        q.beginPath(); q.arc(ctr, ctr, r0 * 0.75, 0, 6.2832); q.fill();
+        out[m] = c;
+      }
+      return out;
+    }
+    // One variant = (main-length bucket << 3) | sub-length bucket; the
+    // diagonal spike rides the sub bucket (>= 4) exactly like hsh4 > 0.55.
+    function nbBuildSpikeMips(color, v) {
+      const h3c = (((v >> 3) & 7) + 0.5) / 8;
+      const subF = 0.55 + 0.3 * (((v & 7) + 0.5) / 8);
+      const hasDiag = (v & 7) >= 4;
+      const out = new Array(NB_SPIKE_R0.length);
+      for (let m = 0; m < NB_SPIKE_R0.length; m++) {
+        const r0 = NB_SPIKE_R0[m], cell = NB_SPIKE_CELL[m];
+        const mainLen = r0 * NB_SPIKE_MAINF[v];
+        const wv = Math.max(0.9, mainLen * 0.13);
+        const c = document.createElement('canvas');
+        c.width = cell; c.height = cell;
+        const q = c.getContext('2d');
+        const ctr = cell / 2;
+        q.fillStyle = color;
+        q.beginPath();
+        nbSparkPath(q, ctr, ctr, 0, mainLen, wv);
+        nbSparkPath(q, ctr, ctr, 1.5708, mainLen * subF, wv);
+        if (hasDiag) nbSparkPath(q, ctr, ctr, 0.6 + h3c, mainLen * 0.45, wv);
+        q.fill();
+        out[m] = c;
+      }
+      return out;
+    }
 
     // ------------------------------------------------------- nebula: canvas
     // Tiny 3D projector: yaw/pitch rotation, perspective divide, painter's
@@ -634,6 +745,14 @@ window.__ModuleLoader__.load({
         // timestamp the last frame was drawn at.
         spin: 1, bin: null, binCos: null, binSin: null, binPhase: null,
         lastT: 0, order: null, rad: null,
+        // Frame buffers and per-star constants: every allocation happens in
+        // setData (ensureCapacity); draw() reuses them and never allocates.
+        ringColor: '#ffffff', light: false,
+        rgbBuf: null, colorIdx: null, phaseArr: null, rotArr: null,
+        variantArr: null, kLo: null, kHi: null, ordA: null, ordB: null,
+        r95buf: null, extN: 0,
+        // Color-bucket palette + pre-rendered sprite caches (mip pyramids).
+        pal: null, palN: 0, palLight: null, glowMips: null, spikeMips: null,
       };
       const DIST = 3.2, FOV = 2.0;
       // A real spiral turns differentially: the core leads, the rim lags. The
@@ -643,15 +762,23 @@ window.__ModuleLoader__.load({
       const SPIN_PERIOD = 240;  // seconds per turn at the mid radius (r ~ 0.5)
       const SPIN_DIFF = 0.05;   // the core leads the rim (about +5% of the base speed)
       let rafId = 0, lastAnim = 0;
-      // Threads breathe and carry a travelling glimmer; the loop throttles
-      // itself to ~24fps and only runs while there are threads to animate.
-      const ANIM_MIN_MS = 1000 / 24;
+      let dirty = false;         // setData / interaction request one redraw
+      let dataVer = 0;           // bumped by setData; invalidates the cache
+      // Painter cache cursor: with the spin stopped, S.screen and the painter
+      // order only depend on (yaw, pitch, zoom, canvas size, point set).
+      let prYaw = 0, prPitch = 0, prZoom = 0, prW = 0, prH = 0;
+      let prVer = -1, prValid = false;
+      let lastSortT = -1e9, sortVer = -1, sortForce = false;
+      // Stars breathe and carry a travelling glimmer; the loop redraws at up
+      // to 60fps and only runs while there are stars to animate. Sorting is
+      // linear now, so the frame cost no longer forces a lower cap.
+      const ANIM_MIN_MS = 1000 / 60;
       const animLoop = (t) => {
         if (!S.coords || !S.n) { rafId = 0; return; }
-        // Sorting dominates the frame cost, so heavy star counts get fewer
-        // frames. The spin keeps real time; only its sampling gets choppier.
-        const minMs = Math.max(ANIM_MIN_MS, (S.n * 1000) / 200000);
-        if (t - lastAnim >= minMs) {
+        // A dirty flag (setData / interaction) paints on the next frame even
+        // if the fps gate would skip it, so latency stays within one frame.
+        if (dirty || t - lastAnim >= ANIM_MIN_MS) {
+          dirty = false;
           lastAnim = t;
           // A throwing frame must not kill the loop: the canvas would freeze
           // silently, with no error anywhere.
@@ -671,21 +798,197 @@ window.__ModuleLoader__.load({
         if (canvas.width !== w || canvas.height !== hh) {
           canvas.width = w; canvas.height = hh;
         }
-        draw();
+        cacheRingColor();
+        if (!S.coords || !S.n) { g.clearRect(0, 0, canvas.width, canvas.height); return; }
+        // No synchronous draw: the anim loop paints within one frame.
+        dirty = true; ensureAnim();
+      }
+
+      // canvas 2D can't take CSS vars — resolve the theme token on
+      // setData/resize instead of once per frame
+      function cacheRingColor() {
+        let ring = '#ffffff';
+        try {
+          const v = getComputedStyle(canvas).getPropertyValue('--dsw-alias-label-primary').trim();
+          if (v !== '') ring = v;
+        } catch { /* keep fallback */ }
+        S.ringColor = ring;
+      }
+
+      // Palette bucket center -> 'rgb(r,g,b)' string (rounded).
+      function palColor(pal, c) {
+        return 'rgb(' + Math.round(pal[c * 3]) + ',' + Math.round(pal[c * 3 + 1]) + ',' + Math.round(pal[c * 3 + 2]) + ')';
+      }
+
+      // Nearest palette bucket per star; returns the worst weighted dist².
+      function assignColorIdx(n) {
+        const pal = S.pal, rgb = S.rgbBuf, ci = S.colorIdx;
+        let maxD2 = 0;
+        for (let i = 0; i < n; i++) {
+          const i3 = i * 3, r = rgb[i3], gg = rgb[i3 + 1], b = rgb[i3 + 2];
+          let best = 0, bestD = Infinity;
+          for (let j = 0; j < S.palN; j++) {
+            const dr = r - pal[j * 3], dg = gg - pal[j * 3 + 1], db = b - pal[j * 3 + 2];
+            const d2 = 0.299 * dr * dr + 0.587 * dg * dg + 0.114 * db * db;
+            if (d2 < bestD) { bestD = d2; best = j; }
+          }
+          ci[i] = best;
+          if (bestD > maxD2) maxD2 = bestD;
+        }
+        return maxD2;
+      }
+
+      // Weighted k-means over the distinct star colors: seeds from
+      // luminance-sorted quantiles, 8 Lloyd rounds — the spectral curve is
+      // one-dimensional, so this converges immediately. Runs only when the
+      // palette must be (re)built.
+      function buildPalette(n) {
+        const rgb = S.rgbBuf;
+        const hist = new Map();
+        for (let i = 0; i < n; i++) {
+          const i3 = i * 3;
+          const key = (rgb[i3] << 16) | (rgb[i3 + 1] << 8) | rgb[i3 + 2];
+          hist.set(key, (hist.get(key) || 0) + 1);
+        }
+        const uniq = [];
+        hist.forEach((cnt, key) => { uniq.push([key, cnt]); });
+        uniq.sort((a, b) => {
+          const la = 0.299 * ((a[0] >> 16) & 255) + 0.587 * ((a[0] >> 8) & 255) + 0.114 * (a[0] & 255);
+          const lb = 0.299 * ((b[0] >> 16) & 255) + 0.587 * ((b[0] >> 8) & 255) + 0.114 * (b[0] & 255);
+          return la - lb;
+        });
+        const k = Math.min(NB_PAL_MAX, uniq.length);
+        const pal = new Float64Array(k * 3);
+        for (let j = 0; j < k; j++) {
+          const key = uniq[Math.floor(((j + 0.5) * uniq.length) / k)][0];
+          pal[j * 3] = (key >> 16) & 255; pal[j * 3 + 1] = (key >> 8) & 255; pal[j * 3 + 2] = key & 255;
+        }
+        const sums = new Float64Array(k * 3), wsum = new Float64Array(k);
+        for (let it = 0; it < 8; it++) {
+          sums.fill(0); wsum.fill(0);
+          for (let u = 0; u < uniq.length; u++) {
+            const key = uniq[u][0], w = uniq[u][1];
+            const r = (key >> 16) & 255, gg = (key >> 8) & 255, b = key & 255;
+            let best = 0, bestD = Infinity;
+            for (let j = 0; j < k; j++) {
+              const dr = r - pal[j * 3], dg = gg - pal[j * 3 + 1], db = b - pal[j * 3 + 2];
+              const d2 = 0.299 * dr * dr + 0.587 * dg * dg + 0.114 * db * db;
+              if (d2 < bestD) { bestD = d2; best = j; }
+            }
+            sums[best * 3] += r * w; sums[best * 3 + 1] += gg * w; sums[best * 3 + 2] += b * w;
+            wsum[best] += w;
+          }
+          for (let j = 0; j < k; j++) {
+            if (wsum[j] > 0) {
+              pal[j * 3] = sums[j * 3] / wsum[j];
+              pal[j * 3 + 1] = sums[j * 3 + 1] / wsum[j];
+              pal[j * 3 + 2] = sums[j * 3 + 2] / wsum[j];
+            }
+          }
+        }
+        S.pal = pal; S.palN = k; S.palLight = S.light;
+      }
+
+      // Build every (color bucket, spike variant) sprite the current point
+      // set needs. Cached across setData calls; missing entries are filled
+      // in as the point set grows, stale ones only when the palette changes.
+      function buildSprites(n) {
+        if (!S.glowMips) S.glowMips = new Array(NB_PAL_MAX).fill(null);
+        if (!S.spikeMips) S.spikeMips = new Array(NB_PAL_MAX * 64).fill(null);
+        const ci = S.colorIdx, va = S.variantArr;
+        for (let i = 0; i < n; i++) {
+          const c = ci[i];
+          if (!S.glowMips[c]) S.glowMips[c] = nbBuildGlowMips(palColor(S.pal, c));
+          const pair = c * 64 + va[i];
+          if (!S.spikeMips[pair]) S.spikeMips[pair] = nbBuildSpikeMips(palColor(S.pal, c), va[i]);
+        }
+      }
+
+      // Every allocation of the frame loop lives here: buffers grow with n
+      // and are reused; the per-star hash constants fill exactly once.
+      function ensureCapacity(n) {
+        if (!S.screen || S.screen.length < n * 3) S.screen = new Float32Array(n * 3);
+        if (!S.rad || S.rad.length < n) S.rad = new Float32Array(n);
+        if (!S.bin || S.bin.length < n) S.bin = new Uint8Array(n); // bucket ids stay < SPIN_BINS
+        if (!S.binCos) {
+          S.binCos = new Float32Array(SPIN_BINS);
+          S.binSin = new Float32Array(SPIN_BINS);
+          S.binPhase = new Float64Array(SPIN_BINS);
+        }
+        const reHash = !S.phaseArr || S.phaseArr.length < n ||
+          !S.rotArr || S.rotArr.length < n || !S.variantArr || S.variantArr.length < n;
+        if (reHash) {
+          S.phaseArr = new Float64Array(n);
+          S.rotArr = new Float64Array(n);
+          S.variantArr = new Uint8Array(n);
+        }
+        if (!S.colorIdx || S.colorIdx.length < n) S.colorIdx = new Uint8Array(n);
+        if (!S.rgbBuf || S.rgbBuf.length < n * 3) S.rgbBuf = new Uint8Array(n * 3);
+        if (!S.kLo || S.kLo.length < n) S.kLo = new Uint32Array(n);
+        if (!S.kHi || S.kHi.length < n) S.kHi = new Uint32Array(n);
+        if (!S.ordA || S.ordA.length < n) S.ordA = new Uint32Array(n);
+        if (!S.ordB || S.ordB.length < n) S.ordB = new Uint32Array(n);
+        if (!S.r95buf || S.r95buf.length < n) S.r95buf = new Float32Array(n);
+        const from = reHash ? 0 : S.extN;
+        if (from < n) {
+          const phaseArr = S.phaseArr, rotArr = S.rotArr, variantArr = S.variantArr;
+          for (let i = from; i < n; i++) {
+            const hsh2 = ((i * 40503) % 997) / 997;
+            const hsh3 = ((i * 653573) % 887) / 887;
+            const hsh4 = ((i * 15487429) % 769) / 769;
+            phaseArr[i] = ((i * 2654435761) % 1000) / 1000 * 6.2832;
+            rotArr[i] = hsh2 * 3.1416;
+            let q3 = Math.floor(hsh3 * 8); if (q3 > 7) q3 = 7;
+            let q4 = Math.floor(hsh4 * 8); if (q4 > 7) q4 = 7;
+            variantArr[i] = (q3 << 3) | q4;
+          }
+          S.extN = n;
+        }
+      }
+
+      // Exact linear replacement for the depth comparator sort: every depth
+      // is positive (the clamp guarantees > 0.05), and positive IEEE doubles
+      // compare in bit-pattern order, so 8 stable LSD byte passes (low word
+      // first) reproduce the comparator sort byte-for-byte. Ties keep
+      // ascending index order, exactly like V8's stable Array#sort did.
+      function radixSortOrder() {
+        const n = S.n;
+        let src = S.ordA, dst = S.ordB;
+        const kLo = S.kLo, kHi = S.kHi;
+        for (let i = 0; i < n; i++) src[i] = i;
+        for (let p = 0; p < 8; p++) {
+          const fromLo = p < 4, sh = (p & 3) * 8;
+          NB_CNT.fill(0);
+          for (let i = 0; i < n; i++) {
+            const key = fromLo ? kLo[src[i]] : kHi[src[i]];
+            NB_CNT[(key >>> sh) & 255]++;
+          }
+          let distinct = 0;
+          for (let b = 0; b < 256; b++) if (NB_CNT[b]) distinct++;
+          if (distinct > 1) {
+            // descending stable counting sort: slot[b] = #keys greater than b
+            let acc = 0;
+            for (let b = 255; b >= 0; b--) { const c2 = NB_CNT[b]; NB_CNT[b] = acc; acc += c2; }
+            for (let i = 0; i < n; i++) {
+              const si = src[i];
+              const key = fromLo ? kLo[si] : kHi[si];
+              dst[NB_CNT[(key >>> sh) & 255]++] = si;
+            }
+            const tmp = src; src = dst; dst = tmp;
+          }
+        }
+        S.order = src;
       }
 
       function draw(nowTs) {
         const T = typeof nowTs === 'number' ? nowTs : performance.now();
         const w = canvas.width, hh = canvas.height, cx = w / 2, cy = hh / 2;
         const R = Math.min(w, hh) * 0.52 * S.zoom;
+        // a previously thrown frame must not leave a stale transform behind
+        g.setTransform(1, 0, 0, 1, 0, 0);
         g.clearRect(0, 0, w, hh);
         if (!S.coords) return;
-        // canvas 2D can't take CSS vars — resolve the theme token once per draw
-        let ringColor = '#ffffff';
-        try {
-          const v = getComputedStyle(canvas).getPropertyValue('--dsw-alias-label-primary').trim();
-          if (v !== '') ringColor = v;
-        } catch { /* keep fallback */ }
+        const ringColor = S.ringColor || '#ffffff';
         const cosY = Math.cos(S.yaw), sinY = Math.sin(S.yaw);
         const cosP = Math.cos(S.pitch), sinP = Math.sin(S.pitch);
         // Differential spin: every radius bucket turns at its own rate, so the
@@ -707,83 +1010,122 @@ window.__ModuleLoader__.load({
           }
         }
         const rBase = Math.max(1.2, Math.min(w, hh) / 380);
-        // Reuse one sort buffer for the whole animation instead of allocating
-        // a fresh array every frame. The buffer must end up exactly S.n long:
-        // leftover indices past S.n would still be drawn as live points.
-        const order = S.order && S.order.length >= S.n ? S.order : new Array(S.n);
-        if (order.length !== S.n) order.length = S.n;
-        S.order = order;
-        for (let i = 0; i < S.n; i++) {
-          let x = S.coords[i * 3], y = S.coords[i * 3 + 1], z = S.coords[i * 3 + 2];
-          if (spin > 0 && S.bin) {
-            // rotate about the polar axis (y) by this point's bucket angle
-            const b = S.bin[i];
-            const bc = S.binCos[b], bs = S.binSin[b];
-            const nx = x * bc - z * bs;
-            const nz = x * bs + z * bc;
-            x = nx; z = nz;
+        // Painter cache: with the spin stopped the projection phase is frozen,
+        // so an unchanged camera reuses S.screen and the painter order as-is
+        // (twinkle modulates alpha only, which needs no projection). While
+        // spinning, reprojection runs every frame but the sort is quantized
+        // to NB_SORT_MS — an order slip on that scale is invisible. Drag and
+        // wheel set sortForce: camera changes re-sort immediately.
+        const cacheOk = spin === 0 && prValid &&
+          S.yaw === prYaw && S.pitch === prPitch && S.zoom === prZoom &&
+          dataVer === prVer && w === prW && hh === prH;
+        if (!cacheOk) {
+          const coords = S.coords, screen = S.screen;
+          const kLo = S.kLo, kHi = S.kHi;
+          for (let i = 0; i < S.n; i++) {
+            let x = coords[i * 3], y = coords[i * 3 + 1], z = coords[i * 3 + 2];
+            if (spin > 0 && S.bin) {
+              // rotate about the polar axis (y) by this point's bucket angle
+              const b = S.bin[i];
+              const bc = S.binCos[b], bs = S.binSin[b];
+              const nx = x * bc - z * bs;
+              const nz = x * bs + z * bc;
+              x = nx; z = nz;
+            }
+            const x1 = x * cosY + z * sinY;
+            const z1 = -x * sinY + z * cosY;
+            const y1 = y * cosP - z1 * sinP;
+            const z2 = y * sinP + z1 * cosP;
+            // A point behind the camera plane (z2 >= DIST) would give a
+            // negative or infinite pers -> negative arc radius -> IndexSizeError.
+            // Clamp to a small positive depth: such a star lands far off-canvas
+            // and is simply not drawn, which is the physically correct outcome.
+            // !(depth > ...) also swallows NaN.
+            let depth = DIST - z2;
+            if (!(depth > 0.05)) depth = 0.05;
+            const pers = FOV / depth;
+            screen[i * 3] = cx + x1 * pers * R;
+            screen[i * 3 + 1] = cy + y1 * pers * R;
+            screen[i * 3 + 2] = depth;
+            // Linear-sort key: read the stored float32 back (the old
+            // comparator compared exactly this value) — positive IEEE
+            // doubles order by their bit pattern as unsigned ints.
+            NB_F64[0] = screen[i * 3 + 2];
+            kLo[i] = NB_U32[0]; kHi[i] = NB_U32[1];
           }
-          const x1 = x * cosY + z * sinY;
-          const z1 = -x * sinY + z * cosY;
-          const y1 = y * cosP - z1 * sinP;
-          const z2 = y * sinP + z1 * cosP;
-          // A point behind the camera plane (z2 >= DIST) would give a
-          // negative or infinite pers -> negative arc radius -> IndexSizeError.
-          // Clamp to a small positive depth: such a star lands far off-canvas
-          // and is simply not drawn, which is the physically correct outcome.
-          // !(depth > ...) also swallows NaN.
-          let depth = DIST - z2;
-          if (!(depth > 0.05)) depth = 0.05;
-          const pers = FOV / depth;
-          S.screen[i * 3] = cx + x1 * pers * R;
-          S.screen[i * 3 + 1] = cy + y1 * pers * R;
-          S.screen[i * 3 + 2] = depth;
-          order[i] = i;
+          prYaw = S.yaw; prPitch = S.pitch; prZoom = S.zoom;
+          prW = w; prH = hh; prVer = dataVer; prValid = true;
+          if (spin === 0 || sortForce || dataVer !== sortVer || T - lastSortT >= NB_SORT_MS) {
+            radixSortOrder();
+            lastSortT = T; sortVer = dataVer;
+          }
+          sortForce = false;
         }
-        order.sort((a, b) => S.screen[b * 3 + 2] - S.screen[a * 3 + 2]);
-        for (const i of order) {
-          const sx = S.screen[i * 3], sy = S.screen[i * 3 + 1];
-          const pers = FOV / S.screen[i * 3 + 2];
-          const isHit = S.hits ? S.hits.has(i) : null;
-          const dimmed = S.hits !== null && !isHit;
+        const order = S.order;
+        if (!order) return;
+        const screen = S.screen;
+        const phaseArr = S.phaseArr, rotArr = S.rotArr, variantArr = S.variantArr;
+        const colorIdx = S.colorIdx, colors = S.colors, hits = S.hits;
+        const light = S.light, glowAll = S.glowMips, spikeAll = S.spikeMips;
+        for (let k = 0; k < S.n; k++) {
+          const i = order[k];
+          const sx = screen[i * 3], sy = screen[i * 3 + 1];
+          const pers = FOV / screen[i * 3 + 2];
+          const isHit = hits ? hits.has(i) : null;
+          const dimmed = hits !== null && !isHit;
           // breathing: each star slowly swells and fades on its own phase
-          const phase = ((i * 2654435761) % 1000) / 1000 * 6.2832;
-          const twinkle = dimmed ? 1 : 0.78 + 0.22 * Math.sin(T * 0.0016 + phase);
+          const twinkle = dimmed ? 1 : 0.78 + 0.22 * Math.sin(T * 0.0016 + phaseArr[i]);
           // light mode: near-opaque "ink stamp" — translucent stacking on a
           // white background mixes hues into mud, so draw crisp instead
-          const alpha = dimmed ? 0.08 : (isHit ? 0.95 : (S.light ? 0.88 : 0.72)) * twinkle;
+          const alpha = dimmed ? 0.08 : (isHit ? 0.95 : (light ? 0.88 : 0.72)) * twinkle;
           const rad = rBase * (0.7 + 0.5 * pers) * (isHit ? 2.6 : 1) * (dimmed ? 1 : 0.88 + 0.24 * twinkle);
-          g.fillStyle = S.colors[i];
-          // star look: faint tight glow, a sharp bright core, and four
-          // diffraction spikes (thin cross) whose length shimmers
-          g.globalAlpha = alpha * 0.18;
-          g.beginPath(); g.arc(sx, sy, rad * 1.7, 0, 6.2832); g.fill();
-          g.globalAlpha = alpha;
-          g.beginPath(); g.arc(sx, sy, rad * 0.75, 0, 6.2832); g.fill();
-          const hsh2 = ((i * 40503) % 997) / 997;
-          const hsh3 = ((i * 653573) % 887) / 887;
-          const hsh4 = ((i * 15487429) % 769) / 769;
-          // sparkle rays: filled tapered diamonds (wide at the core, sharp
-          // at the tip) instead of stroked lines — lines read as road spikes
-          const rot = hsh2 * 3.1416;
-          const spikeBase = rad * (2.6 + 1.3 * hsh3) * (0.75 + 0.25 * twinkle) * (isHit ? 1.6 : 1);
-          if (spikeBase > 2 && !dimmed) {
-            const wv = Math.max(0.9, spikeBase * 0.13);
-            const spark = (ang, L) => {
-              const c = Math.cos(ang), s = Math.sin(ang);
-              g.moveTo(sx + c * L, sy + s * L);
-              g.lineTo(sx - s * wv, sy + c * wv);
-              g.lineTo(sx - c * L, sy - s * L);
-              g.lineTo(sx + s * wv, sy - c * wv);
-              g.closePath();
-            };
-            g.globalAlpha = alpha * 0.45;
-            g.fillStyle = S.colors[i];
-            g.beginPath();
-            spark(rot, spikeBase);
-            spark(rot + 1.5708, spikeBase * (0.55 + 0.3 * hsh4));
-            if (hsh4 > 0.55) spark(rot + 0.6 + hsh3, spikeBase * 0.45);
-            g.fill();
+          // glow + core: one pre-rendered sprite (formulas identical to the
+          // per-star path this replaces); the nearest mip keeps every
+          // drawImage at a gentle scale so the core edge stays crisp
+          const ci = colorIdx[i];
+          const gm = glowAll ? glowAll[ci] : null;
+          if (gm) {
+            let mi;
+            if (rad <= 2) mi = 5; else if (rad <= 4) mi = 4; else if (rad <= 8) mi = 3;
+            else if (rad <= 16) mi = 2; else if (rad <= 32) mi = 1; else mi = 0;
+            const size = NB_GLOW_CELL[mi] * (rad / NB_GLOW_R0[mi]);
+            g.globalAlpha = alpha;
+            g.drawImage(gm[mi], sx - size * 0.5, sy - size * 0.5, size, size);
+          } else {
+            // defensive fallback with the original formulas (sprites are
+            // always built in setData — this branch is unreachable in practice)
+            g.fillStyle = colors[i];
+            g.globalAlpha = alpha * 0.18;
+            g.beginPath(); g.arc(sx, sy, rad * 1.7, 0, 6.2832); g.fill();
+            g.globalAlpha = alpha;
+            g.beginPath(); g.arc(sx, sy, rad * 0.75, 0, 6.2832); g.fill();
+          }
+          if (!dimmed) {
+            // sparkle rays: one pre-rendered sprite per (color, variant);
+            // setTransform applies the exact per-star rotation — rot is never
+            // quantized, so the irregular per-star look is untouched. The
+            // twinkle factor and the hit boost ride the uniform scale.
+            const v = variantArr[i];
+            const u = rad * (0.75 + 0.25 * twinkle) * (isHit ? 1.6 : 1);
+            const spikeBase = u * NB_SPIKE_MAINF[v];
+            if (spikeBase > 2) {
+              const sm = spikeAll ? spikeAll[ci * 64 + v] : null;
+              if (sm) {
+                let si;
+                if (u <= 1.25) si = 3; else if (u <= 2.5) si = 2; else if (u <= 5) si = 1; else si = 0;
+                const mc = sm[si];
+                if (mc) {
+                  const sk = u / NB_SPIKE_R0[si];
+                  const rot = rotArr[i];
+                  const kc = sk * Math.cos(rot), ks = sk * Math.sin(rot);
+                  g.setTransform(kc, ks, -ks, kc, sx, sy);
+                  g.globalAlpha = alpha * 0.45;
+                  const cell = NB_SPIKE_CELL[si];
+                  g.drawImage(mc, -cell * 0.5, -cell * 0.5, cell, cell);
+                  g.setTransform(1, 0, 0, 1, 0, 0);
+                }
+              }
+            }
           }
           if (i === S.selected || i === S.hover) {
             g.globalAlpha = 0.9;
@@ -821,13 +1163,15 @@ window.__ModuleLoader__.load({
           S.yaw += dx * 0.006;
           S.pitch = Math.max(-1.4, Math.min(1.4, S.pitch + dy * 0.006));
           S.lastX = e.clientX; S.lastY = e.clientY;
-          draw();
+          // camera changed: reproject + re-sort immediately, paint next frame
+          sortForce = true;
+          dirty = true; ensureAnim();
         } else {
           const rect = canvas.getBoundingClientRect();
           const dpr = window.devicePixelRatio || 1;
           const i = pick((e.clientX - rect.left) * dpr, (e.clientY - rect.top) * dpr);
           const next = i >= 0 ? i : -1;
-          if (next !== S.hover) { S.hover = next; draw(); }
+          if (next !== S.hover) { S.hover = next; dirty = true; ensureAnim(); }
           canvas.style.cursor = next >= 0 ? 'pointer' : 'grab';
         }
       };
@@ -847,9 +1191,11 @@ window.__ModuleLoader__.load({
       const onWheel = (e) => {
         e.preventDefault();
         S.zoom = Math.max(0.3, Math.min(6, S.zoom * Math.exp(-e.deltaY * 0.0012)));
-        draw();
+        // zoom is a camera change: immediate reproject + re-sort next frame
+        sortForce = true;
+        dirty = true; ensureAnim();
       };
-      const onLeave = () => { if (S.hover !== -1) { S.hover = -1; draw(); } };
+      const onLeave = () => { if (S.hover !== -1) { S.hover = -1; dirty = true; ensureAnim(); } };
 
       canvas.addEventListener('pointerdown', onDown);
       canvas.addEventListener('pointermove', onMove);
@@ -916,16 +1262,10 @@ window.__ModuleLoader__.load({
           S.hoverRing = S.light ? 'rgba(40,40,48,0.55)' : 'rgba(255,255,255,0.6)';
           S.coords = coords; S.colors = colors;
           S.n = coords.length / 3;
-          S.screen = new Float32Array(S.n * 3);
+          dataVer++;
+          ensureCapacity(S.n);
           // Radius of every point in the disk plane (x/z; the polar axis is y).
           // Bucketing keeps the per-frame spin cost at one sin/cos per bucket.
-          if (!S.rad || S.rad.length < S.n) S.rad = new Float32Array(S.n);
-          if (!S.bin || S.bin.length < S.n) S.bin = new Uint8Array(S.n); // bucket ids stay < SPIN_BINS
-          if (!S.binCos) {
-            S.binCos = new Float32Array(SPIN_BINS);
-            S.binSin = new Float32Array(SPIN_BINS);
-            S.binPhase = new Float64Array(SPIN_BINS);
-          }
           for (let i = 0; i < S.n; i++) {
             const x = coords[i * 3], z = coords[i * 3 + 2];
             S.rad[i] = Math.sqrt(x * x + z * z);
@@ -933,9 +1273,11 @@ window.__ModuleLoader__.load({
           // Normalize by the 95th percentile radius, not the maximum: the
           // samplers use an exponential radius profile, so the outermost
           // points are outliers and would push every visible point into the
-          // inner buckets.
-          const sorted = S.rad.slice(0, S.n).sort();
-          const p95 = S.n > 0 ? sorted[Math.min(S.n - 1, Math.floor(S.n * 0.95))] : 1;
+          // inner buckets. (Sorted in place in a reused buffer.)
+          const r95v = S.r95buf.subarray(0, S.n);
+          for (let i = 0; i < S.n; i++) r95v[i] = S.rad[i];
+          r95v.sort();
+          const p95 = S.n > 0 ? r95v[Math.min(S.n - 1, Math.floor(S.n * 0.95))] : 1;
           const norm = p95 > 1e-6 ? p95 : 1;
           for (let i = 0; i < S.n; i++) {
             let b = Math.floor(S.rad[i] / norm * SPIN_BINS);
@@ -943,15 +1285,49 @@ window.__ModuleLoader__.load({
             S.bin[i] = b;
           }
           S.selected = -1; S.hover = -1;
-          draw();
+          cacheRingColor();
+          // Color quantization (<=24 buckets, weighted k-means over the
+          // distinct colors) + sprite build — the only construction site;
+          // draw() consumes ready-made sprites and never allocates.
+          for (let i = 0; i < S.n; i++) nbParseColor(colors[i], S.rgbBuf, i * 3);
+          let needBuild = !S.pal || S.palLight !== S.light;
+          if (!needBuild && assignColorIdx(S.n) > NB_PAL_REBUILD_D2) needBuild = true;
+          if (needBuild) {
+            const oldPal = S.pal, oldK = S.palN;
+            buildPalette(S.n);
+            // Sprites whose bucket center barely moved can be reused — keeps
+            // streaming palette rebuilds cheap. A palette size change
+            // reshuffles the ranks, so everything is rebuilt then.
+            if (oldPal && oldK === S.palN && S.glowMips) {
+              const pal = S.pal;
+              for (let c = 0; c < S.palN; c++) {
+                const drift = Math.abs(pal[c * 3] - oldPal[c * 3]) +
+                  Math.abs(pal[c * 3 + 1] - oldPal[c * 3 + 1]) +
+                  Math.abs(pal[c * 3 + 2] - oldPal[c * 3 + 2]);
+                if (drift < 8) continue;
+                S.glowMips[c] = null;
+                for (let v2 = 0; v2 < 64; v2++) S.spikeMips[c * 64 + v2] = null;
+              }
+            } else if (S.glowMips) {
+              S.glowMips.fill(null); S.spikeMips.fill(null);
+            }
+            assignColorIdx(S.n);
+          }
+          buildSprites(S.n);
+          // No synchronous draw: mark dirty and let the anim loop paint
+          // within one frame (a chunk used to pay a full extra redraw).
+          if (!S.n) g.clearRect(0, 0, canvas.width, canvas.height);
+          dirty = true;
           ensureAnim();
         },
-        setHits(indices) { S.hits = indices && indices.size > 0 ? indices : null; S.selected = -1; draw(); ensureAnim(); },
-        setSelected(i) { S.selected = i; draw(); ensureAnim(); },
+        setHits(indices) { S.hits = indices && indices.size > 0 ? indices : null; S.selected = -1; dirty = true; ensureAnim(); },
+        setSelected(i) { S.selected = i; dirty = true; ensureAnim(); },
         setSpin(v) {
           const n = Number(v);
-          S.spin = Number.isFinite(n) && n > 0 ? Math.min(4, n) : 0;
-          draw(); ensureAnim();
+          const next = Number.isFinite(n) && n > 0 ? Math.min(4, n) : 0;
+          if (next === 0 && S.spin !== 0) prValid = false; // phase moved while spinning
+          S.spin = next;
+          dirty = true; ensureAnim();
         },
         detach() {
           if (rafId) { window.cancelAnimationFrame(rafId); rafId = 0; }
@@ -2244,6 +2620,12 @@ window.__ModuleLoader__.load({
           const shapeOf = {};
           for (const cn of names) shapeOf[cn] = shape.zh;
           let lastCoords = null, lastColors = null;
+          // Data commits are time-batched: chunks arriving sooner than
+          // NEBULA_COMMIT_MIN_MS still sample / cluster / color, only their
+          // commit is skipped; the post-stream commit always lands. 0 → the
+          // first chunk commits at once.
+          const NEBULA_COMMIT_MIN_MS = 800;
+          let lastCommitAt = 0;
           const gRaw = new Float32Array(limit * 3);
           let rawN = 0;
           // Incremental clustering state (see NEBULA_RECLUSTER_MIN): full
@@ -2297,12 +2679,20 @@ window.__ModuleLoader__.load({
                 gRaw[(rawN + r) * 3 + 2] = pos[r * 3 + 2];
               }
               rawN = pts.length;
-              const coords = new Float32Array(rawN * 3);
-              for (let i = 0; i < coords.length; i++) coords[i] = gRaw[i];
+              // Samples append into gRaw once and never move afterwards, so
+              // the committed cloud can be a window over the same buffer —
+              // the per-chunk full copy (O(n) alloc + memcpy) is gone and the
+              // engine still reads exactly rawN*3 floats (S.n = length / 3).
+              const coords = gRaw.subarray(0, rawN * 3);
               const k = kFor(rawN);
+              // Cheap runs repaint only the newcomers: stars [0, clusterN)
+              // kept their labels and centK, so their stored strings already
+              // equal what a repaint would produce.
+              let colorFrom = 0;
               if (!centroids || centK !== k || newSince >= Math.max(NEBULA_RECLUSTER_MIN, rawN >> 1)) {
                 fullCluster(coords, rawN);
               } else {
+                colorFrom = clusterN;
                 // Cheap path: assign only the new stars to the nearest
                 // surviving centroid (O(k) per star, no Lloyd iterations).
                 for (let i = clusterN; i < rawN; i++) {
@@ -2319,10 +2709,18 @@ window.__ModuleLoader__.load({
                 clusterN = rawN;
                 newSince += m;
               }
-              const colors = makeStarColors(clusterLabels, rawN, centK, colorsBuf);
+              const colors = makeStarColors(clusterLabels, rawN, centK, colorsBuf, colorFrom);
               lastCoords = coords; lastColors = colors;
+              // Progress keeps firing per chunk (the counter must not stall);
+              // only the data commit is time-batched. A skipped chunk still
+              // updated everything above, and the post-stream commit below
+              // always lands the final state, so nothing is lost mid-batch.
               uProgress(rawN);
-              commit({ points: pts, truncated: false, coords, colors, collOf, shapeOf });
+              const now = Date.now();
+              if (now - lastCommitAt >= NEBULA_COMMIT_MIN_MS) {
+                lastCommitAt = now;
+                commit({ points: pts, truncated: false, coords, colors, collOf, shapeOf });
+              }
               uPhase('ready');
             } catch (err) {
               // A superseded load must not overwrite the live load's status.

@@ -6,7 +6,7 @@
 
 `dsh-qdrant` 是一个 **DSH bundle 插件**：在 DSH 里充当 Qdrant 向量数据库的可视化客户端，目标是替代 Qdrant 自带 web ui。
 
-当前进度（v0.4.0，build 20261129-27 已重载；自转 / 审查修复 / 相机钳制 / 增量聚类四批改动均未提交，等用户验证后打包提交）：
+当前进度（v0.4.0 已提交推送 1747762；增量聚类 build 20261129-27 与精灵化绘制 build 20261129-28 已重载、未提交，等用户验证后打包提交）：
 
 - ✅ 右侧栏入口（Guide 卡片 + 独立 tab，芯片带品牌红图标）
 - ✅ 设置页：三张独立卡片——「Qdrant 设置」（Base URL + Token）、「Embedding 服务」（协议 + URL + 模型名 + Token）、「星云视图」（点数配额 + 星系自转速度），各自独立的保存 / 测试按钮，状态互不干扰
@@ -23,6 +23,7 @@
 - ✅ 星云点数双字段：设置页「点数配额」（`nebulaMaxPoints`）与工具栏「本次加载数」（`nebulaPoints`），实际加载量 = 两者取小
 - ✅ 渲染健壮性（build 20261129-26）：星点越过相机平面时投影 depth 夹取 ≥0.05，`g.arc` 的 IndexSizeError 整类绝迹（实证：spiral-sa 核球大，采样点能甩到 DIST=3.2 之外）
 - ✅ 增量聚类（build 20261129-27）：流式加载不再每块全量重跑 k-means，新星就近认领簇心、攒够阈值才整体重算——万点级加载从「每块百万次距离运算」降到全程个位数次全量（见四、渲染管线）
+- ✅ 精灵化绘制（build 20261129-28）：辉光/星核/星芒预渲染成离屏精灵，每星每帧 2 次 drawImage + 2 次 setTransform，画布调用从 ~10 次/星降到 4 次/星；无头基准实测 n=10240 每帧 JS 22ms→4ms、每 chunk setData 11ms→2.1ms，n=30000 帧均 11.8ms 仍在 60fps 预算内。视觉零删减（闪烁/辉光/星芒/亮度全保留）
 - 🔴 星丝（相似度连线）已按用户要求整体移除：星系形状本身已表达结构，线条从中心放射像辐条。相关代码（buildEdges / S.edges / S.deg / S.edgeFlow / 渐变描边）已清干净，不要再加回来
 - ⬜ 待做：搜索结果展开详情、多向量名（named vectors）支持、集合配置修改
 
@@ -88,8 +89,9 @@ dsh-qdrant/
 - 星云渲染管线（改引擎 / 聚类前必读）：
   - **采样**：每次加载重掷种子 `mulberry32((Date.now() ^ hashStr(names.join('|') + limit)) >>> 0)`，逐块 `sampler(shape.params, m, galaxyRand)` 追加进 `gRaw`（Float32Array(limit*3)）。注意「坐标尺度约 [-1,1]」的注释对 **spiral-sa 不成立**（bulge=0.9 的核球高斯 3σ 尾巴实测可到模长 3.6）。
   - **投影**：`DIST=3.2, FOV=2.0`；`depth = DIST - z2` **必须夹取**——现行 `if (!(depth > 0.05)) depth = 0.05;`（负数 / 零 / NaN 一并吞掉），否则 pers/rad 变负、`g.arc` 抛 IndexSizeError。夹取后星点落画布外被裁掉（物理正确）。别删这行。
-  - **聚类（增量，build 20261129-27）**：`kmeansAssign` 未动（只返回 labels，无质心）；`fullCluster` 跑全量后**从分区反推质心**存 `centroids`；每块判定 `!centroids || centK !== kFor(rawN) || newSince >= Math.max(NEBULA_RECLUSTER_MIN /*512*/, rawN >> 1)`，不满足走廉价路径（新星 `kFor` 就近认领质心，读 gRaw，O(k)/点）。`makeStarColors(labels, n, k, out)` 第 4 参可选复用输出数组（流式传 `colorsBuf`），每块仍全量刷色（O(n) 轻量，不是瓶颈）。加载收尾若 `newSince > 0` 补一次全量，保证最终分区干净。
-  - **自转**：`SPIN_BINS=64 / SPIN_PERIOD=240 / SPIN_DIFF=0.05`，相位增量累加 + dt 钳制 0.25s；降帧自适应 `Math.max(ANIM_MIN_MS, n*1000/200000)`；draw() 抛错要 try/catch（否则画布静默冻结）。
+  - **聚类（增量，build 20261129-27）**：`kmeansAssign` 未动（只返回 labels，无质心）；`fullCluster` 跑全量后**从分区反推质心**存 `centroids`；每块判定 `!centroids || centK !== kFor(rawN) || newSince >= Math.max(NEBULA_RECLUSTER_MIN /*512*/, rawN >> 1)`，不满足走廉价路径（新星 `kFor` 就近认领质心，读 gRaw，O(k)/点）。`makeStarColors(labels, n, k, out, from)` 第 4 参复用输出数组（流式传 `colorsBuf`）、第 5 参只刷 `[from, n)`（廉价路径传 `colorFrom = clusterN`，旧色不动）。加载收尾若 `newSince > 0` 补一次全量，保证最终分区干净。
+  - **绘制（精灵化，build 20261129-28）**：模块级精灵 kit（`nbBuildGlowMips` / `nbBuildSpikeMips`，≤24 色桶加权 k-means 调色板）在 setData 时懒建离屏精灵（含 mip 金字塔），每星每帧 2 次 drawImage + 2 次 setTransform（旋转角走 setTransform 精确值不量化，保「无规则星芒」）；`ensureCapacity` 复用全部帧缓冲，帧内零分配；帧率固定 `ANIM_MIN_MS = 1000/60`（自适应降帧已删）；draw 抛错 try/catch 兜底。改星芒/辉光公式时：kit 与 draw 里的公式必须同步改（kit 是「逐字节复现」draw 原公式的副本，两处不一致会画两种星星）。
+  - **自转**：`SPIN_BINS=64 / SPIN_PERIOD=240 / SPIN_DIFF=0.05`，相位增量累加 + dt 钳制 0.25s；帧率固定 60fps（自适应降帧已随精灵化绘制删除）；draw() 抛错要 try/catch（否则画布静默冻结）。
 
 ## 五、核对 API 契约的方法（改动前必做）
 
@@ -125,7 +127,7 @@ export ELECTRON_RUN_AS_NODE=1
 - token 在 web 存储层（同 origin 代码可见）；若用户要求更严，可迁移到 Host 侧 bundle config。环境变量兜底不可行（web 客户端读不到宿主 `process.env`，除非做 RPC 桥接），已删除。
 - 服务器资源有限（4 核 / 4G 内存）：embedding 容器用 onnx 引擎 + `--permissive-cors` 部署，模型加载约占 1.5G；更换更大模型前先看内存余量。
 - payload 过滤只对已建索引字段高效；样例列表固定 10 条，无分页。
-- 星云视图**不拉向量**（build 20261129-25 起）：scroll 只取点 id（`with_vector: false`），星星坐标来自星系形状采样器，向量一次都没被用到。瓶颈演变：服务端读向量（swap 时慢几十倍）→ 客户端逐块全量 k-means（build 20261129-27 改增量聚类：新星就近认领簇心、攒够 512 或半量才整体重算，见四、渲染管线）→ 现在剩余瓶颈是**每块的画布重绘**（排序 + 重画全部星点，这是「新星星出现」本身要花的）。一次拉取上限 = 「本次加载数」与「点数配额」取小，超过 50 万会做预检拦截。
+- 星云视图**不拉向量**（build 20261129-25 起）：scroll 只取点 id（`with_vector: false`），星星坐标来自星系形状采样器，向量一次都没被用到。瓶颈演变：服务端读向量（swap 时慢几十倍）→ 客户端逐块全量 k-means（build 20261129-27 改增量聚类）→ 每帧 ~10 次画布调用的逐星路径绘制（build 20261129-28 改精灵化，每星 2 drawImage + 2 setTransform，n=10240 帧均 4ms）→ 现在剩余瓶颈是**流式期间的画布重绘本身**（新星星出现必然要重画）。一次拉取上限 = 「本次加载数」与「点数配额」取小，超过 50 万会做预检拦截。
 - 星系采样器里**只有 spiral-sa（核球主导盘星系）的坐标能越过相机平面**（bulge=0.9 核球高斯尾巴，实测模长最大 3.6 > DIST 3.2）；投影处已有 depth 夹取兜底（build 20261129-26），但给它新增采样逻辑或调大 bulge 时要记得这一点。
 - 星云的点与形状是**随机种子**（每次加载重掷）映射到形态采样点的：点按 scroll 顺序排列、按形状采样点的顺序落位，所以同一批点在两次加载里位置不同。**注意：星云目前不做「按语义排序 / 用向量聚类」的语义布局**（那套 PCA + 语义排序的实现已随多星系方案一起删掉），文档里不要再这么描述。
 - 星系自转是**差速**的（核快缘慢，`SPIN_PERIOD=240` 秒/圈、`SPIN_DIFF=0.05`）：长时间挂着不动（>1 小时）旋臂会缓慢收紧；相位用增量累加 + dt 钳制，切后台标签页回来不会瞬移。
