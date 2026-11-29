@@ -4,6 +4,12 @@
 
 ![icon](icon.svg)
 
+## 效果预览
+
+星云会话视图——5 万个记忆点渲染成一个自转的棒旋星系：
+
+![星云会话视图：多集合渲染成自转的棒旋星系](docs/nebula-demo.gif)
+
 ## 功能
 
 - **右侧栏入口**：Guide 卡片 + 独立页签，品牌红 Qdrant 图标
@@ -62,6 +68,7 @@ dsh-qdrant/
 ├── icon.svg            # Qdrant 标志（Simple Icons，CC0）
 └── docs/
     ├── DETAIL.md                    # 插件详情页说明
+    ├── nebula-demo.gif              # README 效果预览动图
     ├── galaxy-shapes.json           # 30 种星系形态元数据
     └── galaxy-samplers-selftest.txt # 采样器自测输出留档
 ```
