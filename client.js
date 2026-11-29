@@ -87,7 +87,7 @@ window.__ModuleLoader__.load({
       nebulaLoadingPoints: '拉取向量中…',
       nebulaComputing: '计算投影中…',
       nebulaEmpty: '该集合没有数据。',
-      nebulaZeroCount: '本次加载数为 0：在上方设置要拉取的点数，再点「加载」开始。',
+      nebulaZeroCount: '本次加载数为 0：在上方设置要拉取的点数，再点「加载」开始。', // kept for parity; UI no longer shows it
       nebulaLimitLabel: '本次加载数',
       nebulaShapeLabel: '星系形状',
       settingsNebulaTitle: '星云视图',
@@ -176,7 +176,7 @@ window.__ModuleLoader__.load({
       nebulaLoadingPoints: 'Fetching vectors…',
       nebulaComputing: 'Projecting…',
       nebulaEmpty: 'This collection has no points.',
-      nebulaZeroCount: 'Load count is 0: set a count above, then press Load to fill the sky.',
+      nebulaZeroCount: 'Load count is 0: set a count above, then press Load to fill the sky.', // kept for parity; UI no longer shows it
       nebulaLimitLabel: 'Points this load',
       nebulaShapeLabel: 'Galaxy shape',
       settingsNebulaTitle: 'Nebula View',
@@ -3113,8 +3113,6 @@ window.__ModuleLoader__.load({
         : phase === 'loading' ? h('div', { style: Object.assign({}, muted, { padding: 16 }) },
           t('nebulaLoadingPoints') + (progress > 0 ? ' ' + progress : ''))
         : phase === 'computing' ? h('div', { style: Object.assign({}, muted, { padding: 16 }) }, t('nebulaComputing'))
-        : data === null && !streaming && phase !== 'loading' && phase !== 'computing' && limit <= 0
-          ? h('div', { style: Object.assign({}, muted, { padding: 16 }) }, t('nebulaZeroCount'))
         : data && data.points.length === 0
           ? h('div', { style: Object.assign({}, muted, { padding: 16 }) },
             data.totalCount != null && data.totalCount > 0 ? t('nebulaNoData') : t('nebulaEmpty'),
