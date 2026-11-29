@@ -2875,9 +2875,13 @@ window.__ModuleLoader__.load({
         const quota = clampQuota(cfg.nebulaMaxPoints);
         const v = Math.min(clampLoadPoints(Number(limitText)), quota);
         setLimitText(String(v));
+        // Persist BEFORE the equality early-return: storage may hold a stale
+        // over-quota value (quota was lowered after the last save) while the
+        // clamped toolbar value already equals it — skipping the write would
+        // leave that stale value uncleaned forever.
+        writeConfig(Object.assign(cfg, { nebulaPoints: v }));
         if (v === limit) return;
         setLimit(v);
-        writeConfig(Object.assign(cfg, { nebulaPoints: v }));
         if (sel.length !== 0) loadCollection(sel, v);
       };
 
