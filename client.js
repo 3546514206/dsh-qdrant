@@ -1,7 +1,7 @@
 window.__ModuleLoader__.load({
   id: 'dsh-qdrant',
   factory(require) {
-    console.log('[dsh-qdrant] client build 20261129-30 (ephemeral per-load count)');
+    console.log('[dsh-qdrant] client build 20261129-31 (cross-session load count)');
     const React = require('react');
     const h = React.createElement;
 
@@ -34,7 +34,7 @@ window.__ModuleLoader__.load({
       storageNote: '连接信息仅保存在本机的 DSH 客户端存储中。',
       collections: '集合',
       refresh: '刷新',
-      loading: '加载中…（build 20261129-30）',
+      loading: '加载中…（build 20261129-31）',
       empty: '服务器上还没有集合。',
       fetchFail: '加载失败',
       backToList: '返回集合列表',
@@ -202,6 +202,7 @@ window.__ModuleLoader__.load({
       const emptyConfig = () => ({
         baseUrl: '', token: '', embUrl: '', embModel: '', embKey: '', embProto: 'openai',
         nebulaMaxPoints: NEBULA_POINTS_QUOTA_DEFAULT,
+        nebulaPoints: NEBULA_POINTS_DEFAULT,
         nebulaCollections: [], nebulaShape: '', nebulaSpin: NEBULA_SPIN_DEFAULT,
       });
       try {
@@ -216,11 +217,12 @@ window.__ModuleLoader__.load({
           embKey: String(parsed.embKey ?? ''),
           embProto: parsed.embProto === 'ollama' || parsed.embProto === 'ollama-legacy' ? parsed.embProto : 'openai',
           nebulaMaxPoints: clampQuota(parsed.nebulaMaxPoints),
-          // nebulaPoints is intentionally NOT read from storage: it is the
-          // ephemeral per-load count, reset to 0 every session. Any value an
-          // old build left in localStorage is simply ignored (and dropped the
-          // next time writeConfig runs, since it is not in emptyConfig).
-          nebulaPoints: NEBULA_POINTS_DEFAULT,
+          // nebulaPoints persists across sessions (user decision): the nebula
+          // cache itself is module-level and survives session switches, so a
+          // per-session reset only produced the mismatch "count is 0 but the
+          // sky still shows last session's stars". The toolbar count and the
+          // nebula now share one lifecycle.
+          nebulaPoints: clampLoadPoints(parsed.nebulaPoints),
           // Multi-collection selection, galaxy shape and spin must survive a
           // reload: readConfig used to drop them, so the shape picker and the
           // remembered collection list silently fell back to defaults.
@@ -239,10 +241,11 @@ window.__ModuleLoader__.load({
     function isKnownShapeId(id) {
       return typeof id === 'string' && GALAXY_SHAPES.some((s) => s.id === id);
     }
-    // Per-load amount semantics (user clarification): `nebulaPoints` is NOT a
-    // stored config field — it is the toolbar's ephemeral per-session count,
-    // always starting at 0 each DSH session. NEBULA_POINTS_DEFAULT is that
-    // reset value; clampLoadPoints validates freshly typed toolbar input.
+    // Per-load amount semantics (user decision): `nebulaPoints` IS a stored
+    // config field — the nebula rendering is cross-session (module-level cache
+    // survives session switches), so the toolbar count follows the same
+    // lifecycle instead of resetting to 0 each session. First-open default is
+    // still 0 (empty sky); clampLoadPoints validates freshly typed input.
     const NEBULA_POINTS_QUOTA_DEFAULT = 20000;
     // First-open default for the per-load amount: 0 means the nebula starts
     // with an empty sky and loads nothing until the user sets a count and
@@ -2504,8 +2507,8 @@ window.__ModuleLoader__.load({
       const [searching, setSearching] = React.useState(false);
       const [searchError, setSearchError] = React.useState(() => nebulaCache.searchError || null);
       const [hitIds, setHitIds] = React.useState(() => nebulaCache.hits || null); // Set<number> of indices
-      const [limit, setLimit] = React.useState(() => Math.min(NEBULA_POINTS_DEFAULT, clampQuota(config.nebulaMaxPoints)));
-      const [limitText, setLimitText] = React.useState(() => String(Math.min(NEBULA_POINTS_DEFAULT, clampQuota(config.nebulaMaxPoints))));
+      const [limit, setLimit] = React.useState(() => Math.min(clampLoadPoints(config.nebulaPoints), clampQuota(config.nebulaMaxPoints)));
+      const [limitText, setLimitText] = React.useState(() => String(Math.min(clampLoadPoints(config.nebulaPoints), clampQuota(config.nebulaMaxPoints))));
       const [shapeId, setShapeId] = React.useState(() => {
         const s = readConfig().nebulaShape;
         return typeof s === 'string' && GALAXY_SHAPES.some((x) => x.id === s) ? s : 'barred-sbb';
@@ -2519,16 +2522,16 @@ window.__ModuleLoader__.load({
         return () => window.removeEventListener(STORE_KEY, refresh);
       }, []);
 
-      // Settings-card edits of nebulaMaxPoints must reach the toolbar's live
-      // `limit` state (the load callback captures it), not just after a page
-      // refresh. Only the QUOTA is synced: the per-load amount is the user's
-      // ephemeral in-view choice, so config changes must clamp it down to the
-      // new quota, never overwrite it back to the 0 default mid-session.
+      // Settings-card edits must reach the toolbar's live `limit` state (the
+      // load callback captures it), not just after a page refresh. The stored
+      // per-load amount is the source of truth: quota edits clamp it down,
+      // nebulaPoints edits (commitLimit) push the new value in.
       React.useEffect(() => {
         const quota = clampQuota(config.nebulaMaxPoints);
-        setLimit((cur) => Math.min(cur, quota));
-        setLimitText((cur) => String(Math.min(clampLoadPoints(cur), quota)));
-      }, [config.nebulaMaxPoints]);
+        const stored = clampLoadPoints(config.nebulaPoints);
+        setLimit(Math.min(stored, quota));
+        setLimitText(String(Math.min(stored, quota)));
+      }, [config.nebulaMaxPoints, config.nebulaPoints]);
 
       // Liveness flag for this instance: React drops writes to a component that
       // is no longer mounted, so commit() must know whether the local setter is
@@ -2865,17 +2868,16 @@ window.__ModuleLoader__.load({
 
       const commitLimit = () => {
         // Toolbar value = per-load amount; it cannot exceed the quota set on
-        // the settings page.
-        const quota = clampQuota(readConfig().nebulaMaxPoints);
+        // the settings page. Persisted (user decision): the nebula rendering
+        // is cross-session, so the count follows the same lifecycle instead of
+        // resetting to 0 on every new session.
+        const cfg = readConfig();
+        const quota = clampQuota(cfg.nebulaMaxPoints);
         const v = Math.min(clampLoadPoints(Number(limitText)), quota);
         setLimitText(String(v));
         if (v === limit) return;
         setLimit(v);
-        // Per-load amount is EPHEMERAL ("本次"): kept in state for this view
-        // session only, never persisted. Each new DSH session starts at 0 and
-        // the user picks a count again; only the quota (settings page) is a
-        // stored config field. (Old builds wrote nebulaPoints here, which made
-        // a one-shot value survive reloads.)
+        writeConfig(Object.assign(cfg, { nebulaPoints: v }));
         if (sel.length !== 0) loadCollection(sel, v);
       };
 
