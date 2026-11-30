@@ -20,7 +20,7 @@
 
 ```bash
 docker pull swr.cn-north-4.myhuaweicloud.com/ddn-k8s/docker.io/qdrant/qdrant:v1.18.3
-docker tag  swr.cn-north-4.myhuaweicloud.com/ddn-k8s/docker.io/qdrant/qdrant:v1.18.3  docker.io/qdrant/qdrant:v1.18.3
+docker tag  swr.cn-north-4.myhuaweicloud.com/ddn-k8s/docker.io/qdrant/qdrant:v1.18.3  qdrant/qdrant:v1.18.3
 ```
 
 ### 2. 启动服务
@@ -89,7 +89,7 @@ docker run -d \
 - 版本固定为 v1.18.3。
 - 如果 docker pull qdrant/qdrant:v1.18.3 因网络原因失败，改用华为云镜像源：
   docker pull swr.cn-north-4.myhuaweicloud.com/ddn-k8s/docker.io/qdrant/qdrant:v1.18.3
-  然后 docker tag 成 docker.io/qdrant/qdrant:v1.18.3。
+  然后 docker tag 成 qdrant/qdrant:v1.18.3。
 
 【部署要求】
 1. 容器名 qdrant；端口只映射 6333（REST API，客户端插件只用这个端口）。

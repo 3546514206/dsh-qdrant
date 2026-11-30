@@ -1,7 +1,7 @@
 window.__ModuleLoader__.load({
   id: '@setsunayang/dsh-qdrant',
   factory(require) {
-    console.log('[dsh-qdrant] client build 20261130-34 (cross-session load count)');
+    console.log('[dsh-qdrant] client build 20261130-35 (cross-session load count)');
     const React = require('react');
     const h = React.createElement;
 
@@ -26,7 +26,7 @@ window.__ModuleLoader__.load({
       onboardDeployShow: '查看部署说明',
       onboardDeployHide: '收起部署说明',
       onboardDockerTitle: '方式一 · Docker（推荐）',
-      onboardDockerPull: 'docker pull swr.cn-north-4.myhuaweicloud.com/ddn-k8s/docker.io/qdrant/qdrant:v1.18.3\ndocker tag  swr.cn-north-4.myhuaweicloud.com/ddn-k8s/docker.io/qdrant/qdrant:v1.18.3 docker.io/qdrant/qdrant:v1.18.3',
+      onboardDockerPull: 'docker pull swr.cn-north-4.myhuaweicloud.com/ddn-k8s/docker.io/qdrant/qdrant:v1.18.3\ndocker tag  swr.cn-north-4.myhuaweicloud.com/ddn-k8s/docker.io/qdrant/qdrant:v1.18.3 qdrant/qdrant:v1.18.3',
       onboardDockerRun: 'docker run -d \\\n  --name qdrant \\\n  --restart unless-stopped \\\n  -p 6333:6333 \\\n  -v qdrant_storage:/qdrant/storage \\\n  qdrant/qdrant:v1.18.3',
       onboardDockerNote: '海外机器直接 docker pull qdrant/qdrant:v1.18.3 可跳过镜像源两行；公网部署建议在 run 里加 -e QDRANT__SERVICE__API_KEY=<your-api-key>（与插件设置页的 Token 填同一值）；云服务器部署与 AI 代部署提示词见插件文档 docs/DEPLOY.md。',
       onboardHostTitle: '方式二 · 宿主机直接安装',
@@ -57,7 +57,7 @@ window.__ModuleLoader__.load({
       storageNote: '连接信息仅保存在本机的 DSH 客户端存储中。',
       collections: '集合',
       refresh: '刷新',
-      loading: '加载中…（build 20261130-34）',
+      loading: '加载中…（build 20261130-35）',
       empty: '服务器上还没有集合。',
       fetchFail: '加载失败',
       backToList: '返回集合列表',
@@ -138,7 +138,7 @@ window.__ModuleLoader__.load({
       onboardDeployShow: 'Show deployment guide',
       onboardDeployHide: 'Hide deployment guide',
       onboardDockerTitle: 'Option 1 · Docker (recommended)',
-      onboardDockerPull: 'docker pull swr.cn-north-4.myhuaweicloud.com/ddn-k8s/docker.io/qdrant/qdrant:v1.18.3\ndocker tag  swr.cn-north-4.myhuaweicloud.com/ddn-k8s/docker.io/qdrant/qdrant:v1.18.3 docker.io/qdrant/qdrant:v1.18.3',
+      onboardDockerPull: 'docker pull swr.cn-north-4.myhuaweicloud.com/ddn-k8s/docker.io/qdrant/qdrant:v1.18.3\ndocker tag  swr.cn-north-4.myhuaweicloud.com/ddn-k8s/docker.io/qdrant/qdrant:v1.18.3 qdrant/qdrant:v1.18.3',
       onboardDockerRun: 'docker run -d \\\n  --name qdrant \\\n  --restart unless-stopped \\\n  -p 6333:6333 \\\n  -v qdrant_storage:/qdrant/storage \\\n  qdrant/qdrant:v1.18.3',
       onboardDockerNote: 'Overseas machines can skip the mirror lines and docker pull qdrant/qdrant:v1.18.3 directly; for public deployments add -e QDRANT__SERVICE__API_KEY=<your-api-key> to the run command (same value as the Token in the plugin settings); see docs/DEPLOY.md for cloud deployment and an AI-assist prompt.',
       onboardHostTitle: 'Option 2 · Install on the host',
