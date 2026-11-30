@@ -1,7 +1,7 @@
 window.__ModuleLoader__.load({
   id: '@setsunayang/dsh-qdrant',
   factory(require) {
-    console.log('[dsh-qdrant] client build 20261130-33 (cross-session load count)');
+    console.log('[dsh-qdrant] client build 20261130-34 (cross-session load count)');
     const React = require('react');
     const h = React.createElement;
 
@@ -40,6 +40,9 @@ window.__ModuleLoader__.load({
       onboardCopied: '已复制 ✓',
       onboardStepPull: '① 拉取镜像（国内镜像源，海外可跳过）',
       onboardStepRun: '② 启动服务',
+      onboardRegionCN: '国内服务器（镜像源）',
+      onboardRegionOverseas: '海外服务器（官方源）',
+      onboardNeedToken: '同时设置访问 Token（公网部署推荐；把 <your-api-key> 换成你的密钥，并填到插件设置页的 Token）',
       baseUrlLabel: 'Base URL',
       baseUrlPlaceholder: 'http://localhost:6333',
       tokenLabel: 'API Token（可选）',
@@ -54,7 +57,7 @@ window.__ModuleLoader__.load({
       storageNote: '连接信息仅保存在本机的 DSH 客户端存储中。',
       collections: '集合',
       refresh: '刷新',
-      loading: '加载中…（build 20261130-33）',
+      loading: '加载中…（build 20261130-34）',
       empty: '服务器上还没有集合。',
       fetchFail: '加载失败',
       backToList: '返回集合列表',
@@ -149,6 +152,9 @@ window.__ModuleLoader__.load({
       onboardCopied: 'Copied ✓',
       onboardStepPull: '① Pull the image (CN mirror; overseas can skip)',
       onboardStepRun: '② Start the service',
+      onboardRegionCN: 'CN server (mirror)',
+      onboardRegionOverseas: 'Overseas server (official)',
+      onboardNeedToken: 'Also set an access token (recommended for public deployment; replace <your-api-key> with your secret and put the same value in the plugin Token field)',
       baseUrlLabel: 'Base URL',
       baseUrlPlaceholder: 'http://localhost:6333',
       tokenLabel: 'API Token (optional)',
@@ -2565,6 +2571,29 @@ window.__ModuleLoader__.load({
 
     function NebulaOnboard({ t }) {
       const [step, setStep] = React.useState(0);
+      const [cn, setCn] = React.useState(true);
+      const [withToken, setWithToken] = React.useState(false);
+      // 与 docs/DEPLOY.md 同源的完整可执行命令；region/token 开关只影响拼接，
+      // 文案里的命令保持单行语义不变。
+      const dockerPull = cn
+        ? t('onboardDockerPull')
+        : 'docker pull qdrant/qdrant:v1.18.3';
+      const dockerRun = (() => {
+        const lines = t('onboardDockerRun').split('\n');
+        if (!withToken) return t('onboardDockerRun');
+        const imgIdx = lines.findIndex((l) => l.indexOf('qdrant/qdrant') === 0);
+        lines.splice(imgIdx, 0, '  -e QDRANT__SERVICE__API_KEY=<your-api-key> \\');
+        return lines.join('\n');
+      })();
+      const segBtn = (label, active, onClick) => h('button', {
+        className: 'dshq-btn', onClick,
+        style: Object.assign({}, buttonStyle, {
+          padding: '4px 10px', fontSize: 11.5,
+          background: active ? '#DC244C' : 'transparent',
+          borderColor: active ? '#DC244C' : 'var(--dsw-alias-border-l3)',
+          color: active ? '#fff' : 'var(--dsw-alias-label-secondary)',
+        }),
+      }, label);
       const win = {
         position: 'absolute', left: '50%', top: '50%', transform: 'translate(-50%, -50%)',
         width: 480, maxWidth: '92%', boxSizing: 'border-box',
@@ -2588,10 +2617,20 @@ window.__ModuleLoader__.load({
         h('div', { style: Object.assign({}, bodyText, { marginTop: 8 }) }, t('notConfiguredBody')));
       else if (step === 1) content = h('div', null,
         h('div', { style: titleStyle }, t('onboardDockerTitle')),
+        h('div', { style: { display: 'flex', gap: 6, margin: '2px 0 8px' } },
+          segBtn(t('onboardRegionCN'), cn, () => setCn(true)),
+          segBtn(t('onboardRegionOverseas'), !cn, () => setCn(false))),
         h('div', { style: Object.assign({}, muted, { marginBottom: 2 }) }, t('onboardStepPull')),
-        h(NebulaCopyBlock, { code: t('onboardDockerPull'), copyLabel: t('onboardCopy'), copiedLabel: t('onboardCopied') }),
+        h(NebulaCopyBlock, { code: dockerPull, copyLabel: t('onboardCopy'), copiedLabel: t('onboardCopied') }),
         h('div', { style: Object.assign({}, muted, { margin: '6px 0 2px' }) }, t('onboardStepRun')),
-        h(NebulaCopyBlock, { code: t('onboardDockerRun'), copyLabel: t('onboardCopy'), copiedLabel: t('onboardCopied') }),
+        h(NebulaCopyBlock, { code: dockerRun, copyLabel: t('onboardCopy'), copiedLabel: t('onboardCopied') }),
+        h('label', {
+          style: { display: 'flex', alignItems: 'flex-start', gap: 6, margin: '8px 0 0', cursor: 'pointer' },
+          onClick: () => setWithToken(!withToken),
+        },
+          h('input', { type: 'checkbox', checked: withToken, readOnly: true, style: { margin: 0, marginTop: 2 } }),
+          h('span', { style: Object.assign({}, muted, { lineHeight: '16px' }) }, t('onboardNeedToken')),
+          h('span', { style: Object.assign({}, muted, { marginTop: 8 }) }, withToken ? '✓' : '')),
         h('div', { style: Object.assign({}, muted, { lineHeight: '17px', marginTop: 4 }) }, t('onboardDockerNote')));
       else if (step === 2) content = h('div', null,
         h('div', { style: titleStyle }, t('onboardHostTitle')),
