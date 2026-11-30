@@ -1,7 +1,7 @@
 window.__ModuleLoader__.load({
   id: '@setsunayang/dsh-qdrant',
   factory(require) {
-    console.log('[dsh-qdrant] client build 20261130-36 (cross-session load count)');
+    console.log('[dsh-qdrant] client build 20261130-37 (cross-session load count)');
     const React = require('react');
     const h = React.createElement;
 
@@ -22,9 +22,6 @@ window.__ModuleLoader__.load({
       notConfiguredBody: '请打开「设置 → Qdrant 设置」，填写 Qdrant 服务器的 Base URL（及可选的 API Token）后再回来。',
       onboardHaveTitle: '已有一台 Qdrant 服务？',
       onboardHaveBody: '打开「设置 → Qdrant 设置」，Base URL 填服务地址（本机默认 http://127.0.0.1:6333），有 API Key 就一并填上，保存后回到这里即可。',
-      onboardDeployTitle: '还没有服务？一分钟部署一个',
-      onboardDeployShow: '查看部署说明',
-      onboardDeployHide: '收起部署说明',
       onboardDockerTitle: '方式一 · Docker（推荐）',
       onboardDockerPull: 'docker pull swr.cn-north-4.myhuaweicloud.com/ddn-k8s/docker.io/qdrant/qdrant:v1.18.3\ndocker tag  swr.cn-north-4.myhuaweicloud.com/ddn-k8s/docker.io/qdrant/qdrant:v1.18.3 qdrant/qdrant:v1.18.3',
       onboardDockerRun: 'docker run -d \\\n  --name qdrant \\\n  --restart unless-stopped \\\n  -p 6333:6333 \\\n  -v qdrant_storage:/qdrant/storage \\\n  qdrant/qdrant:v1.18.3',
@@ -54,10 +51,10 @@ window.__ModuleLoader__.load({
       testOk: '连接成功',
       testFail: '连接失败',
       enterUrl: '请先填写 Base URL',
-      storageNote: '连接信息仅保存在本机的 DSH 客户端存储中。',
+      storageNote: '连接信息仅保存在本机的 DSH 客户端存储中。注意：本机其他程序或同源页面代码理论上可读取该存储，请勿在共享或不受信任的环境使用。',
       collections: '集合',
       refresh: '刷新',
-      loading: '加载中…（build 20261130-36）',
+      loading: '加载中…（build 20261130-37）',
       empty: '服务器上还没有集合。',
       fetchFail: '加载失败',
       backToList: '返回集合列表',
@@ -67,9 +64,7 @@ window.__ModuleLoader__.load({
       sample: '样例数据（前 10 条）',
       noSample: '该集合暂无数据。',
       payload: 'payload',
-      vectorsHidden: '（向量已省略）',
       openDetail: '查看详情',
-      corsHint: '',
       embTitle: 'Embedding 服务（向量搜索用，可选）',
       embUrlLabel: 'Embedding Base URL',
       embUrlPlaceholder: 'http://host:9997',
@@ -82,17 +77,14 @@ window.__ModuleLoader__.load({
       embProtoOllama: 'Ollama（/api/embed）',
       embProtoOllamaLegacy: 'Ollama 旧版（/api/embeddings）',
       embTest: '测试向量服务',
-      searchTitle: '向量搜索',
       searchPlaceholder: '输入文字进行语义搜索…',
       searchGo: '搜索',
       searching: '搜索中…',
       noResults: '没有匹配结果。',
       searchNeedsEmb: '向量搜索需要先在设置页配置 Embedding 服务（Base URL + 模型名）。',
       filterLabel: 'payload 过滤（格式：字段=值，多个条件用 && 连接，留空不过滤）',
-      filterPlaceholder: '例如：source=user-memory&&topic=笔记',
       showVectors: '显示向量',
       hideVectors: '隐藏向量',
-      vectorPrefix: '向量',
       createTitle: '新建集合',
       newNameLabel: '集合名',
       newDimLabel: '向量维度',
@@ -101,7 +93,6 @@ window.__ModuleLoader__.load({
       deleteBtn: '删除集合',
       confirmDelete: '确认删除？再点一次执行，不可恢复',
       created: '集合已创建',
-      deleted: '集合已删除',
       score: '相似度',
       nebulaTab: '星云',
       nebulaTitle: 'Qdrant 星云',
@@ -121,7 +112,6 @@ window.__ModuleLoader__.load({
       settingsNebulaSpinError: '自转速度需在 0 到 4 之间（不能留空）',
       settingsNebulaRangeError: '请输入有效数值（点数为正整数）',
       nebulaClose: '关闭',
-      nebulaHits: '命中',
       nebulaNoData: '这个集合没能读到数据（服务端 scroll 返回 0 条），星云需要可 scroll 的点数据。',
       payloadEmpty: '该点没有 payload',
     };
@@ -134,9 +124,6 @@ window.__ModuleLoader__.load({
       notConfiguredBody: 'Open "Settings → Qdrant Settings" and fill in the Base URL (and an optional API token) of your Qdrant server first.',
       onboardHaveTitle: 'Already have a Qdrant server?',
       onboardHaveBody: 'Open "Settings → Qdrant Settings", enter the server address as Base URL (http://127.0.0.1:6333 for localhost), add the API key if there is one, save, then come back here.',
-      onboardDeployTitle: 'No server yet? Deploy one in a minute',
-      onboardDeployShow: 'Show deployment guide',
-      onboardDeployHide: 'Hide deployment guide',
       onboardDockerTitle: 'Option 1 · Docker (recommended)',
       onboardDockerPull: 'docker pull swr.cn-north-4.myhuaweicloud.com/ddn-k8s/docker.io/qdrant/qdrant:v1.18.3\ndocker tag  swr.cn-north-4.myhuaweicloud.com/ddn-k8s/docker.io/qdrant/qdrant:v1.18.3 qdrant/qdrant:v1.18.3',
       onboardDockerRun: 'docker run -d \\\n  --name qdrant \\\n  --restart unless-stopped \\\n  -p 6333:6333 \\\n  -v qdrant_storage:/qdrant/storage \\\n  qdrant/qdrant:v1.18.3',
@@ -166,10 +153,10 @@ window.__ModuleLoader__.load({
       testOk: 'Connection OK',
       testFail: 'Connection failed',
       enterUrl: 'Enter a Base URL first',
-      storageNote: 'Connection info is stored locally in this DSH client only.',
+      storageNote: 'Connection info is stored locally in this DSH client only. Note: other local programs or same-origin page code can in theory read it — avoid shared or untrusted environments.',
       collections: 'Collections',
       refresh: 'Refresh',
-      loading: 'Loading…',
+      loading: 'Loading… (build 20261130-37)',
       empty: 'No collections on this server yet.',
       fetchFail: 'Failed to load',
       backToList: 'Back to collections',
@@ -179,9 +166,7 @@ window.__ModuleLoader__.load({
       sample: 'Sample (first 10 points)',
       noSample: 'This collection has no points yet.',
       payload: 'payload',
-      vectorsHidden: '(vectors omitted)',
       openDetail: 'Open',
-      corsHint: '',
       embTitle: 'Embedding service (for vector search, optional)',
       embUrlLabel: 'Embedding Base URL',
       embUrlPlaceholder: 'http://host:9997',
@@ -194,26 +179,22 @@ window.__ModuleLoader__.load({
       embProtoOllama: 'Ollama (/api/embed)',
       embProtoOllamaLegacy: 'Ollama legacy (/api/embeddings)',
       embTest: 'Test embedding service',
-      searchTitle: 'Vector search',
       searchPlaceholder: 'Type text for semantic search…',
       searchGo: 'Search',
       searching: 'Searching…',
       noResults: 'No matching results.',
       searchNeedsEmb: 'Vector search needs an embedding service configured in Settings (Base URL + model name).',
       filterLabel: 'Payload filter (key=value, join multiple with &&, empty = no filter)',
-      filterPlaceholder: 'e.g. source=user-memory&&topic=notes',
       showVectors: 'Show vectors',
       hideVectors: 'Hide vectors',
-      vectorPrefix: 'vector',
       createTitle: 'Create collection',
       newNameLabel: 'Collection name',
-      newDimLabel: 'Vector size',
+      newDimLabel: 'Vector dimension',
       newDistanceLabel: 'Distance',
       create: 'Create',
       deleteBtn: 'Delete collection',
       confirmDelete: 'Confirm delete? Click again — this cannot be undone',
       created: 'Collection created',
-      deleted: 'Collection deleted',
       score: 'Score',
       nebulaTab: 'Nebula',
       nebulaTitle: 'Qdrant Nebula',
@@ -233,7 +214,6 @@ window.__ModuleLoader__.load({
       settingsNebulaSpinError: 'Spin speed must be between 0 and 4 (not empty)',
       settingsNebulaRangeError: 'Enter a valid number (points: positive integer)',
       nebulaClose: 'Close',
-      nebulaHits: 'Hits',
       nebulaNoData: 'No data could be read from this collection (the server returned 0 points for scroll); the nebula needs scrollable points.',
       payloadEmpty: 'No payload on this point',
     };
@@ -356,7 +336,11 @@ window.__ModuleLoader__.load({
     function withTimeout(promise, ms) {
       const limit = ms ?? REQUEST_TIMEOUT_MS;
       return new Promise((resolve, reject) => {
-        const timer = setTimeout(() => reject(new Error('请求超时（' + Math.round(limit / 1000) + ' 秒）：服务器未响应，地址或端口可能有误')), limit);
+        const timer = setTimeout(() => {
+          const e = new Error('请求超时（' + Math.round(limit / 1000) + ' 秒）：服务器未响应，地址或端口可能有误');
+          e.name = 'TimeoutError';
+          reject(e);
+        }, limit);
         promise.then(
           (v) => { clearTimeout(timer); resolve(v); },
           (e) => { clearTimeout(timer); reject(e); });
