@@ -1,7 +1,7 @@
 window.__ModuleLoader__.load({
   id: '@setsunayang/dsh-qdrant',
   factory(require) {
-    console.log('[dsh-qdrant] client build 20261129-31 (cross-session load count)');
+    console.log('[dsh-qdrant] client build 20261130-32 (cross-session load count)');
     const React = require('react');
     const h = React.createElement;
 
@@ -20,6 +20,23 @@ window.__ModuleLoader__.load({
       settingsTitle: 'Qdrant 设置',
       notConfiguredTitle: '尚未配置 Qdrant 连接',
       notConfiguredBody: '请打开「设置 → Qdrant 设置」，填写 Qdrant 服务器的 Base URL（及可选的 API Token）后再回来。',
+      onboardHaveTitle: '已有一台 Qdrant 服务？',
+      onboardHaveBody: '打开「设置 → Qdrant 设置」，Base URL 填服务地址（本机默认 http://127.0.0.1:6333），有 API Key 就一并填上，保存后回到这里即可。',
+      onboardDeployTitle: '还没有服务？一分钟部署一个',
+      onboardDeployShow: '查看部署说明',
+      onboardDeployHide: '收起部署说明',
+      onboardDockerTitle: '方式一 · Docker（推荐）',
+      onboardDocker: 'docker run -d --name qdrant -p 6333:6333 -v qdrant_storage:/qdrant/storage qdrant/qdrant',
+      onboardDockerNote: '数据落在命名卷 qdrant_storage，重启容器不丢；云服务器部署与 API Key 配置见插件文档 docs/DEPLOY.md。',
+      onboardHostTitle: '方式二 · 宿主机直接安装',
+      onboardHost: '从 GitHub Releases 下载对应平台的二进制：https://github.com/qdrant/qdrant/releases，解压后运行 ./qdrant 即可（默认监听 6333）。',
+      onboardVerifyTitle: '验证服务已就绪',
+      onboardVerify: 'curl http://127.0.0.1:6333/collections  —— 返回 JSON 即为成功，然后到「设置 → Qdrant 设置」填入地址。',
+      onboardPrev: '上一步',
+      onboardNext: '下一步',
+      onboardFinish: '完成，去配置',
+      onboardCopy: '复制',
+      onboardCopied: '已复制 ✓',
       baseUrlLabel: 'Base URL',
       baseUrlPlaceholder: 'http://localhost:6333',
       tokenLabel: 'API Token（可选）',
@@ -34,7 +51,7 @@ window.__ModuleLoader__.load({
       storageNote: '连接信息仅保存在本机的 DSH 客户端存储中。',
       collections: '集合',
       refresh: '刷新',
-      loading: '加载中…（build 20261129-31）',
+      loading: '加载中…（build 20261130-32）',
       empty: '服务器上还没有集合。',
       fetchFail: '加载失败',
       backToList: '返回集合列表',
@@ -109,6 +126,23 @@ window.__ModuleLoader__.load({
       settingsTitle: 'Qdrant Settings',
       notConfiguredTitle: 'Qdrant connection is not configured yet',
       notConfiguredBody: 'Open "Settings → Qdrant Settings" and fill in the Base URL (and an optional API token) of your Qdrant server first.',
+      onboardHaveTitle: 'Already have a Qdrant server?',
+      onboardHaveBody: 'Open "Settings → Qdrant Settings", enter the server address as Base URL (http://127.0.0.1:6333 for localhost), add the API key if there is one, save, then come back here.',
+      onboardDeployTitle: 'No server yet? Deploy one in a minute',
+      onboardDeployShow: 'Show deployment guide',
+      onboardDeployHide: 'Hide deployment guide',
+      onboardDockerTitle: 'Option 1 · Docker (recommended)',
+      onboardDocker: 'docker run -d --name qdrant -p 6333:6333 -v qdrant_storage:/qdrant/storage qdrant/qdrant',
+      onboardDockerNote: 'Data persists in the named volume qdrant_storage across container restarts; for cloud servers and API keys see docs/DEPLOY.md.',
+      onboardHostTitle: 'Option 2 · Install on the host',
+      onboardHost: 'Grab a binary for your platform from https://github.com/qdrant/qdrant/releases, unzip it and run ./qdrant (listens on 6333 by default).',
+      onboardVerifyTitle: 'Verify the service is ready',
+      onboardVerify: 'curl http://127.0.0.1:6333/collections — returning JSON means success; then enter the address in "Settings → Qdrant Settings".',
+      onboardPrev: 'Back',
+      onboardNext: 'Next',
+      onboardFinish: 'Done — go configure',
+      onboardCopy: 'Copy',
+      onboardCopied: 'Copied ✓',
       baseUrlLabel: 'Base URL',
       baseUrlPlaceholder: 'http://localhost:6333',
       tokenLabel: 'API Token (optional)',
@@ -2483,6 +2517,108 @@ window.__ModuleLoader__.load({
     }
 
 
+    // 未配置 Qdrant 时的引导：星云舞台上的浮动窗口，分四步点「下一步」走完
+    // （① 用现成服务 ② Docker 部署 ③ 宿主机安装 ④ 验证），命令块可一键复制。
+    // 内容与 docs/DEPLOY.md 保持同源口径。
+    const NEBULA_ONBOARD_STEPS = 4;
+
+    function NebulaCopyBlock({ code, copiedLabel, copyLabel }) {
+      const [copied, setCopied] = React.useState(false);
+      const copy = () => {
+        const done = () => { setCopied(true); setTimeout(() => setCopied(false), 1600); };
+        try {
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(code).then(done, () => {});
+            return;
+          }
+        } catch (e) { /* fall through to legacy path */ }
+        try {
+          const ta = document.createElement('textarea');
+          ta.value = code; ta.style.position = 'fixed'; ta.style.opacity = '0';
+          document.body.appendChild(ta); ta.select();
+          document.execCommand('copy'); document.body.removeChild(ta); done();
+        } catch (e) { /* selection API unavailable — user can still select manually */ }
+      };
+      return h('div', { style: { display: 'flex', alignItems: 'stretch', gap: 6, margin: '6px 0 2px' } },
+        h('code', {
+          style: {
+            flex: 1, fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+            fontSize: 11.5, lineHeight: '18px', display: 'block',
+            background: 'var(--dsw-alias-bg-layer-1)',
+            border: '1px solid var(--dsw-alias-border-l3)',
+            borderRadius: 6, padding: '8px 10px',
+            whiteSpace: 'pre-wrap', wordBreak: 'break-all',
+            color: 'var(--dsw-alias-label-primary)', userSelect: 'text', cursor: 'text',
+          },
+        }, code),
+        h('button', {
+          className: 'dshq-btn', onClick: copy,
+          style: Object.assign({}, buttonStyle, { padding: '4px 10px', fontSize: 11.5, flexShrink: 0, alignSelf: 'flex-start' }),
+        }, copied ? copiedLabel : copyLabel));
+    }
+
+    function NebulaOnboard({ t }) {
+      const [step, setStep] = React.useState(0);
+      const win = {
+        position: 'absolute', left: '50%', top: '50%', transform: 'translate(-50%, -50%)',
+        width: 480, maxWidth: '92%', boxSizing: 'border-box',
+        background: 'var(--dsw-alias-bg-layer-1)',
+        border: '1px solid var(--dsw-alias-border-l3)', borderRadius: 12,
+        boxShadow: '0 12px 40px rgba(0,0,0,0.35)',
+        padding: '18px 20px 14px',
+      };
+      const titleStyle = { fontSize: 15, fontWeight: 600, margin: '0 0 4px', color: 'var(--dsw-alias-label-primary)' };
+      const bodyText = { fontSize: 12.5, lineHeight: '19px', color: 'var(--dsw-alias-label-secondary)' };
+      const stepTitle = { fontSize: 13, fontWeight: 600, color: 'var(--dsw-alias-label-primary)', margin: '0 0 2px' };
+      const dot = (i) => ({
+        width: 8, height: 8, borderRadius: '50%',
+        background: i === step ? '#DC244C' : 'var(--dsw-alias-border-l3)',
+        transition: 'background 0.15s',
+      });
+      let content = null;
+      if (step === 0) content = h('div', null,
+        h('div', { style: titleStyle }, t('onboardHaveTitle')),
+        h('div', { style: bodyText }, t('onboardHaveBody')),
+        h('div', { style: Object.assign({}, bodyText, { marginTop: 8 }) }, t('notConfiguredBody')));
+      else if (step === 1) content = h('div', null,
+        h('div', { style: titleStyle }, t('onboardDockerTitle')),
+        h(NebulaCopyBlock, { code: t('onboardDocker'), copyLabel: t('onboardCopy'), copiedLabel: t('onboardCopied') }),
+        h('div', { style: Object.assign({}, muted, { lineHeight: '17px', marginTop: 4 }) }, t('onboardDockerNote')));
+      else if (step === 2) content = h('div', null,
+        h('div', { style: titleStyle }, t('onboardHostTitle')),
+        h('div', { style: Object.assign({}, bodyText, { wordBreak: 'break-all' }) }, t('onboardHost')));
+      else content = h('div', null,
+        h('div', { style: titleStyle }, t('onboardVerifyTitle')),
+        h(NebulaCopyBlock, { code: t('onboardVerify'), copyLabel: t('onboardCopy'), copiedLabel: t('onboardCopied') }),
+        h('div', { style: Object.assign({}, bodyText, { marginTop: 6 }) }, t('onboardHaveBody')));
+      return h('div', {
+        style: {
+          position: 'absolute', left: 0, right: 0, top: 0, bottom: 0,
+          background: 'radial-gradient(ellipse at 50% 45%, rgba(220,36,76,0.10), rgba(0,0,0,0) 70%)',
+        },
+      },
+        h('div', { style: win },
+          h('div', { style: { fontSize: 11.5, fontWeight: 600, color: '#DC244C', letterSpacing: 0.4 } },
+            'QDRANT'),
+          h('div', { style: { fontSize: 14, fontWeight: 600, margin: '2px 0 10px', color: 'var(--dsw-alias-label-primary)' } },
+            t('notConfiguredTitle')),
+          h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, marginBottom: 10 } },
+            Array.from({ length: NEBULA_ONBOARD_STEPS }, (_, i) => h('div', { key: i, style: dot(i) })),
+            h('span', { style: Object.assign({}, muted, { marginLeft: 4 }) }, (step + 1) + ' / ' + NEBULA_ONBOARD_STEPS)),
+          content,
+          h('div', { style: { display: 'flex', justifyContent: 'space-between', marginTop: 14 } },
+            h('button', {
+              className: 'dshq-btn',
+              style: Object.assign({}, buttonStyle, { padding: '5px 12px', visibility: step === 0 ? 'hidden' : 'visible' }),
+              onClick: () => setStep(step - 1),
+            }, t('onboardPrev')),
+            h('button', {
+              className: 'dshq-btn',
+              style: Object.assign({}, buttonStyle, { padding: '5px 14px', background: '#DC244C', borderColor: '#DC244C', color: '#fff' }),
+              onClick: () => setStep(step === NEBULA_ONBOARD_STEPS - 1 ? 0 : step + 1),
+            }, step === NEBULA_ONBOARD_STEPS - 1 ? t('onboardFinish') : t('onboardNext')))));
+    }
+
     function NebulaView({ t }) {
       const [config, setConfig] = React.useState(readConfig);
       const [collections, setCollections] = React.useState(null);
@@ -3218,9 +3354,7 @@ window.__ModuleLoader__.load({
         })();
 
       const body = !isConfigured(config)
-        ? h('div', { style: Object.assign({}, pad, { maxWidth: 520 }) },
-          h('div', { style: { fontSize: 14, fontWeight: 600, margin: '12px 0 6px' } }, t('notConfiguredTitle')),
-          h('div', { style: { fontSize: 13, lineHeight: '20px', color: 'var(--dsw-alias-label-secondary)' } }, t('notConfiguredBody')))
+        ? h('div', { style: { position: 'relative', flex: 1, minHeight: 0 } }, h(NebulaOnboard, { t }))
         : h('div', {
           style: {
             position: 'relative', flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column',
