@@ -41,6 +41,13 @@
 
 无构建步骤、零依赖：`client.js` 即产物，UI 全部用 `React.createElement`，直接跟随 DSH 客户端加载。
 
+## 部署 Qdrant 服务
+
+还没有 Qdrant 服务？看 [docs/DEPLOY.md](docs/DEPLOY.md)，两种方式任选：
+
+- **手动部署**：国内镜像拉取 v1.18.3 → `docker run` 一条命令启动（含数据持久化、可选 API Key、验证与常见问题排查）。
+- **让 AI 帮你部署**：文档里备好了一段完整的提示词，整段复制给能操作服务器的 AI 助手即可，它会完成拉镜像、起容器、设置密钥、逐项验证，并把访问地址和 Key 整理好给你填进插件设置页。
+
 ## 使用向量搜索
 
 1. 部署任意 OpenAI 兼容 Embedding 服务（如 [Infinity](https://github.com/michaelf34/infinity) 加载 bge-m3），或使用 Ollama 的 embedding 接口。
@@ -68,6 +75,7 @@ dsh-qdrant/
 ├── icon.svg            # Qdrant 标志（Simple Icons，CC0）
 └── docs/
     ├── DETAIL.md                    # 插件详情页说明
+    ├── DEPLOY.md                    # Qdrant 服务部署教程（手动 / AI 提示词）
     ├── nebula-demo.gif              # README 效果预览动图
     ├── galaxy-shapes.json           # 30 种星系形态元数据
     └── galaxy-samplers-selftest.txt # 采样器自测输出留档

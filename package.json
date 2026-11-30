@@ -10,7 +10,7 @@
     "./locale/*.json": "./locale/*.json",
     "./icon": "./icon.svg"
   },
-  "files": ["index.js", "client.js", "cordis.patch.yml", "locale/en.json", "locale/zh.json", "docs/DETAIL.md", "docs/galaxy-shapes.json", "docs/galaxy-samplers-selftest.txt", "galaxy-samplers.js", "test-galaxy-samplers.js", "icon.svg"],
+  "files": ["index.js", "client.js", "cordis.patch.yml", "locale/en.json", "locale/zh.json", "docs/DETAIL.md", "docs/DEPLOY.md", "docs/galaxy-shapes.json", "docs/galaxy-samplers-selftest.txt", "galaxy-samplers.js", "test-galaxy-samplers.js", "icon.svg"],
   "dsh": {
     "bundle": { "patch": "./cordis.patch.yml" },
     "client": {

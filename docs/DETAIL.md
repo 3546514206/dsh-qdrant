@@ -52,6 +52,7 @@ Qdrant 可视化客户端，替代 Qdrant Web UI：
 
 ## 说明
 
+- 还没有 Qdrant 服务？看 [部署教程](DEPLOY.md)：手动 Docker 部署，或整段复制提示词让 AI 帮你部署。
 - 所有连接信息（含 Embedding 服务凭据）只保存在本机 DSH 客户端的
   localStorage 中，不会上传。
 - 未配置连接时，右侧栏的 Qdrant 页签会给出友好的引导提示。
