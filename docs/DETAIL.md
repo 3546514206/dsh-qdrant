@@ -1,5 +1,7 @@
 # Qdrant
 
+![星云会话视图：多集合渲染成自转的棒旋星系](https://raw.githubusercontent.com/3546514206/dsh-qdrant/main/docs/nebula-demo.gif)
+
 Qdrant 可视化客户端，替代 Qdrant Web UI：
 
 - **右侧栏入口**：右侧栏 Guide 页新增 Qdrant 卡片，点开进入 Qdrant 页签。
