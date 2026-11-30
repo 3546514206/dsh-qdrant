@@ -32,7 +32,13 @@
 
 ## 安装
 
-本插件以 DSH bundle 形式安装，通过 DSH 的插件管理器加载本目录：
+已发布 npm：[`@setsunayang/dsh-qdrant`](https://www.npmjs.com/package/@setsunayang/dsh-qdrant)。在 DSH 插件市场索引（[awesome-dsh-plugin](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin)）中可发现本插件，或直接一条命令安装：
+
+```bash
+dsh plugin --profile web add @setsunayang/dsh-qdrant
+```
+
+本地开发时以 DSH bundle 形式安装，通过 DSH 的插件管理器加载本目录：
 
 ```bash
 # 在 DSH 中安装 / 启用后，profile 会以 link 方式引用本目录
@@ -66,7 +72,7 @@
 ```
 dsh-qdrant/
 ├── package.json        # bundle manifest（exports、dsh.bundle.patch、dsh.client）
-├── cordis.patch.yml    # loader patch：仅一条 insert {id: qdrant, name: dsh-qdrant}
+├── cordis.patch.yml    # loader patch：仅一条 insert {id: qdrant, name: '@setsunayang/dsh-qdrant'}
 ├── index.js            # Host 侧入口（本插件无 Host 逻辑）
 ├── client.js           # 全部客户端 UI（含星云视图）
 ├── galaxy-samplers.js  # 星系形状 3D 采样器源文件（client.js 内联同一份代码）

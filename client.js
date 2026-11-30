@@ -1,5 +1,5 @@
 window.__ModuleLoader__.load({
-  id: 'dsh-qdrant',
+  id: '@setsunayang/dsh-qdrant',
   factory(require) {
     console.log('[dsh-qdrant] client build 20261129-31 (cross-session load count)');
     const React = require('react');

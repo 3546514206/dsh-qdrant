@@ -186,3 +186,12 @@
 - **根因**：`NEBULA_POINTS_DEFAULT = 1024`，且挂载 effect 会自动加载一次（autoStarted）；「默认值」与「自动加载」叠加成「首次打开即拉取」。
 - **修复**：默认改 0 并视为合法值——①拆分校验函数 `clampQuota`（配额，非法回 20000、≥1）与 `clampLoadPoints`（本次加载数，非法/负回 0，0 合法）；②`loadCollection` 在进入 loading 状态前判 `requested <= 0`：重置到干净 idle、**清 nebulaCache.data**（下一个挂载不得复活旧云）、直接 return，不发任何请求；③空态显示专用提示 `nebulaZeroCount`（zh「本次加载数为 0：在上方设置要拉取的点数，再点加载开始」）；④用户提交过正数后照旧记忆，行为不变。
 - **启示**：0 可以是合法语义（"什么都不做"），别让 `n < 1 → default` 这类夹取把它吞掉；一个默认值牵扯「初始 state / 校验函数 / 自动加载 effect / 空态文案 / 缓存清理」五处，改默认值要五处对齐；「清缓存」要和「清 state」同时做，否则下一挂载从缓存复活旧数据。
+
+## 九、改名与包管理
+
+### B30 · scoped 改名只改一处导致客户端 UI 全消失（2026-11-30 修复）
+- **现象**：为发 npm 把 `package.json` 的 `name` 改成 `@setsunayang/dsh-qdrant`，但 cordis.patch.yml 的 insert `name` 与 client.js 的 ModuleLoader id 仍是 `dsh-qdrant`——宿主条目 active 但右侧栏/设置/星云 UI 全部消失。中途我还把 name 改回旧名想"修复"，被用户批评（名字必须与 npm 仓库一致）。
+- **根因**：DSH 的宿主 patch 与客户端模块加载都按**模块名**解析；包名改了而 patch/loader 没跟上，客户端 bundle 就挂不上。三个引用点是同一契约：`package.json name` = `cordis.patch.yml insert name` = `ModuleLoader.load id`。
+- **修复**：三处一次性同步为 `@setsunayang/dsh-qdrant`（yml 里带引号），重跑 `install_bundle`（pnpm 以新名 link，`application: "restart-required"`，package-moved 类变更需重启 DSH 应用而非刷新窗口）。TAB_ID / STORE_KEY / locale NS 等运行时 key 刻意不改，保用户配置兼容。
+- **残留**：profile 里旧名 `dsh-qdrant` 的 link 依赖、`node_modules/dsh-qdrant` 链接、`list_plugins` 的 stale moduleName 在重启前无法清（remove_bundle 报 `bundle-in-use`）——重启后再清；两处 link 指向同一目录，功能无害。
+- **启示**：①改包名是「多点契约」操作，先 grep 全部引用点再动手，一处一改必出半成品；②`install_bundle` 后 `application` 字段决定后续动作（applied=重载即可，restart-required=必须重启应用）；③宿主 active ≠ 客户端挂载成功，UI 消失先查模块名解析链。

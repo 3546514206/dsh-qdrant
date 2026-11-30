@@ -33,7 +33,7 @@
 
 1. **严禁破坏 DSH 环境**。任何安装/卸载/更新只走 DSH 官方插件管理器（`plugin_manager` 工具或用户在设置界面操作），绝不手写 profile 目录（`~/.dsh/profiles/desktop/`）下的 `package.json` / `cordis.patch.yml` / `cordis.yml`，绝不在 profile 目录里跑 `pnpm`。
 2. **兼容性优先**。任何 API 用法必须先核对 app 内安装的真实源码（读法见下），不得凭记忆猜签名。
-3. 本工程是 bundle 源码目录，`dsh.bundle.patch` 只 insert 一条配置（`id: qdrant, name: dsh-qdrant`），不 override 任何现有插件，不 shadow 任何 builtin UI。
+3. 本工程是 bundle 源码目录，`dsh.bundle.patch` 只 insert 一条配置（`id: qdrant, name: '@setsunayang/dsh-qdrant'`），不 override 任何现有插件，不 shadow 任何 builtin UI。
 4. 连接信息（baseUrl/token、embedding 三元组）存客户端 localStorage（key `dsh-qdrant.connection`），**不写进工程文件、不写进插件包、不做任何持久化到仓库的动作**。
 
 ## 三、工程结构
@@ -41,7 +41,7 @@
 ```
 dsh-qdrant/
 ├── package.json        # bundle manifest：exports、dsh.bundle.patch、dsh.client
-├── cordis.patch.yml    # loader patch：仅一条 insert {id: qdrant, name: dsh-qdrant}
+├── cordis.patch.yml    # loader patch：仅一条 insert {id: qdrant, name: '@setsunayang/dsh-qdrant'}
 ├── index.js            # Host 侧入口，空 apply()（本插件无 Host 逻辑）
 ├── client.js           # 全部客户端 UI（见下）
 ├── galaxy-samplers.js  # 星系形状 3D 采样器（ESM 源文件；client.js 内联了同一份代码）
@@ -62,7 +62,7 @@ dsh-qdrant/
 
 ## 四、client.js 关键契约（勿改结构，只按此模式扩展）
 
-- 模块加载：`window.__ModuleLoader__.load({ id: 'dsh-qdrant', factory(require) {...} })`；React 从模块表 `require('react')`，UI 全部用 `React.createElement`（别名 `h`），**无 JSX、无构建步骤、零依赖**。factory 顶部有 build 标记 console.log，「加载中」文案也带 build 号——浏览器端代码版本靠 UI 上的版本号分辨（用户打不开 devtools）。
+- 模块加载：`window.__ModuleLoader__.load({ id: '@setsunayang/dsh-qdrant', factory(require) {...} })`；React 从模块表 `require('react')`，UI 全部用 `React.createElement`（别名 `h`），**无 JSX、无构建步骤、零依赖**。factory 顶部有 build 标记 console.log，「加载中」文案也带 build 号——浏览器端代码版本靠 UI 上的版本号分辨（用户打不开 devtools）。
 - 常量：`NS='qdrant'`（locale namespace）、`TAB_ID='dsh-qdrant'`、`KIND='qdrant'`、`STORE_KEY='dsh-qdrant.connection'`、`BRAND='#DC244C'`。
 - 配置对象（localStorage key `dsh-qdrant.connection`）字段：`baseUrl` / `token`（Qdrant）+ `embUrl` / `embModel` / `embKey` / `embProto`（Embedding，协议取值 `openai` | `ollama` | `ollama-legacy`）+ `nebulaMaxPoints`（设置页点数配额）/ `nebulaPoints`（工具栏本次加载数）/ `nebulaCollections`（勾选的集合名数组）/ `nebulaShape`（星系形状 id）/ `nebulaSpin`（星系自转速度，0–4，默认 1，0 = 不转）。`readConfig`/`writeConfig` 整体读写 localStorage；**`readConfig` 是白名单式的——任何被写入的 key 都必须同时在 `readConfig` 的 empty 与 parsed 分支里放行，否则该字段会被静默丢弃**（历史上 `nebulaShape`/`nebulaCollections` 就是这么丢的，形状下拉从未生效）。`writeConfig` 派发 `CustomEvent(STORE_KEY)`，`QdrantBody` 与 `NebulaView` 监听即时刷新。设置页三区块各自 `writeConfig(Object.assign(readConfig(), { 本区块字段 }))`，避免覆盖其他区块。
 - `apply(ctx)` 里每个注册都包在 `ctx.effect(fn, '描述')` 中，共 7 个：
@@ -118,7 +118,7 @@ export ELECTRON_RUN_AS_NODE=1
 1. 改完代码先 `node --check client.js && node --check index.js`（本项目无构建步骤，源码即产物）。
 2. 安装：`plugin_manager` 的 `install_bundle`，spec 为本目录（已装过，日常改动**不需要重装**——profile 里是 link 依赖，指向本工程目录）。
 3. 重载：`plugin_manager` `set_plugin`，`target: 'include:qdrant'`，先 `false` 再 `true`，看到 `application: "applied"` 无 warning 即成功；然后让用户刷新 DSH 窗口。
-4. 验证挂载：`plugin_manager` `list_plugins` 翻到 `include:qdrant`（moduleName `dsh-qdrant`，fiberPhase `active`）；profile `package.json` 里有 `"dsh-qdrant": "link:..."`。
+4. 验证挂载：`plugin_manager` `list_plugins` 翻到 `include:qdrant`（moduleName `@setsunayang/dsh-qdrant`，fiberPhase `active`）；profile `package.json` 里有 `"@setsunayang/dsh-qdrant": "link:..."`。改名后安装需重启 DSH 应用（package-moved 变更），且 profile 里可能残留旧名 `dsh-qdrant` 的 link 依赖与 `node_modules/dsh-qdrant` 链接——两者指向同一目录，无害但应清理。
 
 ## 七、已知限制
 
