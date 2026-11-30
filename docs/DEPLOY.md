@@ -58,7 +58,7 @@ docker run -d \
 
 ### 4. 验证
 
-浏览器打开 `http://<服务器地址>:6333/collections`，能看到 JSON（如 `{"collections":[]}`）即部署成功。
+浏览器打开 `http://<服务器地址>:6333/dashboard`（会自动跳到 `#/welcome`），能看到 Qdrant 管理界面即部署成功；也可以用 `curl http://<服务器地址>:6333/collections` 验证 API（返回 JSON 即成功）。
 
 ### 5. 回到 DSH 配置插件
 

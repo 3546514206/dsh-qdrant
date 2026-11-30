@@ -1,7 +1,7 @@
 window.__ModuleLoader__.load({
   id: '@setsunayang/dsh-qdrant',
   factory(require) {
-    console.log('[dsh-qdrant] client build 20261130-35 (cross-session load count)');
+    console.log('[dsh-qdrant] client build 20261130-36 (cross-session load count)');
     const React = require('react');
     const h = React.createElement;
 
@@ -32,7 +32,7 @@ window.__ModuleLoader__.load({
       onboardHostTitle: '方式二 · 宿主机直接安装',
       onboardHost: '从 GitHub Releases 下载对应平台的二进制：https://github.com/qdrant/qdrant/releases，解压后运行 ./qdrant 即可（默认监听 6333）。',
       onboardVerifyTitle: '验证服务已就绪',
-      onboardVerify: '浏览器打开 http://<服务器地址>:6333/collections，看到 {"collections":[]} 即部署成功；本机部署地址就是 http://127.0.0.1:6333。',
+      onboardVerify: '浏览器打开 http://<服务器地址>:6333/dashboard（会自动跳到 #/welcome），能看到 Qdrant 管理界面即部署成功；本机部署地址就是 http://127.0.0.1:6333/dashboard。',
       onboardPrev: '上一步',
       onboardNext: '下一步',
       onboardFinish: '完成，去配置',
@@ -57,7 +57,7 @@ window.__ModuleLoader__.load({
       storageNote: '连接信息仅保存在本机的 DSH 客户端存储中。',
       collections: '集合',
       refresh: '刷新',
-      loading: '加载中…（build 20261130-35）',
+      loading: '加载中…（build 20261130-36）',
       empty: '服务器上还没有集合。',
       fetchFail: '加载失败',
       backToList: '返回集合列表',
@@ -144,7 +144,7 @@ window.__ModuleLoader__.load({
       onboardHostTitle: 'Option 2 · Install on the host',
       onboardHost: 'Grab a binary for your platform from https://github.com/qdrant/qdrant/releases, unzip it and run ./qdrant (listens on 6333 by default).',
       onboardVerifyTitle: 'Verify the service is ready',
-      onboardVerify: 'Open http://<server>:6333/collections in a browser — seeing {"collections":[]} means success; on localhost the address is http://127.0.0.1:6333.',
+      onboardVerify: 'Open http://<server>:6333/dashboard in a browser (it redirects to #/welcome) — seeing the Qdrant dashboard means success; on localhost the address is http://127.0.0.1:6333/dashboard.',
       onboardPrev: 'Back',
       onboardNext: 'Next',
       onboardFinish: 'Done — go configure',
