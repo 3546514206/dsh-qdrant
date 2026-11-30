@@ -195,3 +195,10 @@
 - **修复**：三处一次性同步为 `@setsunayang/dsh-qdrant`（yml 里带引号），重跑 `install_bundle`（pnpm 以新名 link，`application: "restart-required"`，package-moved 类变更需重启 DSH 应用而非刷新窗口）。TAB_ID / STORE_KEY / locale NS 等运行时 key 刻意不改，保用户配置兼容。
 - **残留**：profile 里旧名 `dsh-qdrant` 的 link 依赖、`node_modules/dsh-qdrant` 链接、`list_plugins` 的 stale moduleName 在重启前无法清（remove_bundle 报 `bundle-in-use`）——重启后再清；两处 link 指向同一目录，功能无害。
 - **启示**：①改包名是「多点契约」操作，先 grep 全部引用点再动手，一处一改必出半成品；②`install_bundle` 后 `application` 字段决定后续动作（applied=重载即可，restart-required=必须重启应用）；③宿主 active ≠ 客户端挂载成功，UI 消失先查模块名解析链。
+
+### B31 · npm 安装报「icon must remain inside its package directory」（2026-11-30 修复）
+- **现象**：用户在 DSH 里从 npm 安装插件报「包元信息错误：Plugin metadata for dsh-qdrant: Error: /Users/setsunayang/Documents/GitHub/dsh-qdrant/icon.svg: icon must remain inside its package directory」，安装整体回滚（profile 依赖里插件整个消失）。
+- **根因链**（读 dsh-app-boot/src/package-meta.ts 实证）：①DSH 读插件元信息时 `barePackageName(specifier)` 决定「裸包根」——scoped 名 `@scope/name` 的 barePackageName 是**全名**，裸名 `name` 是自己；②`assertPackageOwned` 从 icon 文件逐级向上找 `package.json` 且 **`name` 字段必须等于插件 specifier 对应的包名**，找不到就报这个错；③报错时 specifier 是裸名 `dsh-qdrant` → 解析到 `node_modules/dsh-qdrant` 旧 symlink → 工程目录，而工程 package.json 已改名 `@setsunayang/dsh-qdrant` → 名字对不上 → 报错。 specifier 为什么是裸名：profile 里只要还留着旧名的可解析入口（孤儿 link / 旧依赖），安装器就可能按裸名走旧路径。
+- **修复**：删掉 `node_modules/dsh-qdrant` 孤儿 symlink；安装一律用完整 scoped 名 `@setsunayang/dsh-qdrant`；三处名字契约（package.json name = cordis.patch insert name = ModuleLoader id）一致后 icon 校验即通过。
+- **连带发现**：npm 上曾发布的 0.4.1 是「半成品状态」打的包（package.json 已 scoped 但 patch/loader 还是旧名）——**发 npm 前必须确认发布时点的工作区就是全链一致的终态**；版本号已发布就作废，改内容必须升版本重发（0.4.2）。
+- **启示**：①改包名的残留清理不能拖——孤儿 link 不只是「无害垃圾」，它会成为裸名解析的活入口，让新名字的校验按旧名字失败；②DSH 元信息校验的隐形契约：icon 所在包的 package.json name ≡ 插件 specifier 的包名（逐级向上找）；③排查这类错先看**错误信息里的 specifier 到底是哪个名字**，它暴露了实际的解析路径；④npm 发布不可重发同版本，发布前用 `npm pack --dry-run` + 解包 tarball 核对内容是唯一保险。
