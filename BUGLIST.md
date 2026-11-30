@@ -202,3 +202,10 @@
 - **修复**：删掉 `node_modules/dsh-qdrant` 孤儿 symlink；安装一律用完整 scoped 名 `@setsunayang/dsh-qdrant`；三处名字契约（package.json name = cordis.patch insert name = ModuleLoader id）一致后 icon 校验即通过。
 - **连带发现**：npm 上曾发布的 0.4.1 是「半成品状态」打的包（package.json 已 scoped 但 patch/loader 还是旧名）——**发 npm 前必须确认发布时点的工作区就是全链一致的终态**；版本号已发布就作废，改内容必须升版本重发（0.4.2）。
 - **启示**：①改包名的残留清理不能拖——孤儿 link 不只是「无害垃圾」，它会成为裸名解析的活入口，让新名字的校验按旧名字失败；②DSH 元信息校验的隐形契约：icon 所在包的 package.json name ≡ 插件 specifier 的包名（逐级向上找）；③排查这类错先看**错误信息里的 specifier 到底是哪个名字**，它暴露了实际的解析路径；④npm 发布不可重发同版本，发布前用 `npm pack --dry-run` + 解包 tarball 核对内容是唯一保险。
+
+### B32 · team 模式代码审查（2026-11-30，低风险修复落地）
+- **做法**：三个只读审查员并行（契约一致性 / 代码质量 / i18n 文档一致性）；质量审查员两次死于 180KB 大文件，改由主 agent 定向核查（galaxy-samplers 测试全过、JSON.parse 有 try、points_count 有 countCache 并发 3 拉取）。
+- **结论**：无 critical/major。契约面（模块 id/TAB_ID/KIND/STORE_KEY/NS、slot key 对齐、effect 清理、监听器清理）全部合规。
+- **已修**（build 20261130-37）：①删 10 个死 locale 键（zh+en 各 10 行；nebulaZeroCount 有注释说明有意保留）；②withTimeout 超时 reject 补 `name='TimeoutError'`（isTimeout 可靠命中，不再只靠文案正则）；③en loading 补 build 号（与 zh 对称）；④storageNote 补 localStorage 风险提示（双语）；⑤en newDimLabel 统一为 "Vector dimension"。
+- **有意不修**（避免引入新 bug）：①`apiGet` 与 `apiRequest` GET 分支重复——合并要动核心 fetch 路径，收益低风险高；②`QdrantSettings` 表单不监听 STORE_KEY（设置页开着时星云写盘不刷新显示）——每次保存都 `Object.assign(readConfig(),…)` 合并，无数据丢失，仅显示陈旧；③`readConfig` 引用其后定义的 const——运行时安全，属隐式时序依赖。
+- **启示**：单文件超 150KB 后子代理整读会撑爆上下文，大文件审查要分段定向；审查修复遵循「只动局部、每步 node --check、字典改完跑键集合一致性校验」三件套。
