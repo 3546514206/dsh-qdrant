@@ -6,7 +6,11 @@
       "enName": "Spherical Elliptical (E0)",
       "hubble": "E0",
       "kind": "elliptical",
-      "params": { "flatness": 0.05, "bulge": 1.0, "axisRatio": 1.0 },
+      "params": {
+        "flatness": 0.05,
+        "bulge": 1.0,
+        "axisRatio": 1.0
+      },
       "desc": "近乎完美的球形光晕，无盘无臂，亮度向中心平滑汇聚。"
     },
     {
@@ -15,7 +19,11 @@
       "enName": "Moderately Flattened Elliptical (E4)",
       "hubble": "E4",
       "kind": "elliptical",
-      "params": { "flatness": 0.5, "bulge": 1.0, "axisRatio": 0.62 },
+      "params": {
+        "flatness": 0.5,
+        "bulge": 1.0,
+        "axisRatio": 0.62
+      },
       "desc": "椭球状轮廓，长短期径比明显，整体光滑无任何子结构。"
     },
     {
@@ -24,7 +32,11 @@
       "enName": "Highly Flattened Elliptical (E7)",
       "hubble": "E7",
       "kind": "elliptical",
-      "params": { "flatness": 0.9, "bulge": 1.0, "axisRatio": 0.32 },
+      "params": {
+        "flatness": 0.9,
+        "bulge": 1.0,
+        "axisRatio": 0.32
+      },
       "desc": "哈勃序列中最扁的椭圆，接近橄榄球形的扁平光斑。"
     },
     {
@@ -33,7 +45,11 @@
       "enName": "Dwarf Spheroidal (dSph)",
       "hubble": "dSph",
       "kind": "elliptical",
-      "params": { "flatness": 0.3, "bulge": 0.55, "axisRatio": 0.75 },
+      "params": {
+        "flatness": 0.3,
+        "bulge": 0.55,
+        "axisRatio": 0.75
+      },
       "desc": "小而暗淡、几乎无结构的微小椭球，核心松散，光晕稀薄。"
     },
     {
@@ -42,7 +58,11 @@
       "enName": "Lenticular Face-on (S0)",
       "hubble": "S0",
       "kind": "lenticular",
-      "params": { "flatness": 0.35, "bulge": 0.75, "axisRatio": 0.95 },
+      "params": {
+        "flatness": 0.35,
+        "bulge": 0.75,
+        "axisRatio": 0.95
+      },
       "desc": "有明显中央核球的光滑盘面，无旋臂也无尘埃带。"
     },
     {
@@ -51,7 +71,11 @@
       "enName": "Lenticular Edge-on (S0)",
       "hubble": "S0",
       "kind": "lenticular",
-      "params": { "flatness": 0.92, "bulge": 0.8, "axisRatio": 0.3 },
+      "params": {
+        "flatness": 0.92,
+        "bulge": 0.8,
+        "axisRatio": 0.3
+      },
       "desc": "侧向视角下核球突出、薄盘如刀片，盘面光滑无旋臂。"
     },
     {
@@ -60,7 +84,13 @@
       "enName": "Bulge-Dominated Disc",
       "hubble": "Sa",
       "kind": "spiral",
-      "params": { "arms": 2, "tightness": 0.2, "bulge": 0.9, "flatness": 0.85, "armWidth": 0.15 },
+      "params": {
+        "arms": 2,
+        "tightness": 0.2,
+        "bulge": 0.9,
+        "flatness": 0.85,
+        "armWidth": 0.15
+      },
       "desc": "巨大明亮的核心占据大半视野，细小缠绕极紧的旋臂只在外缘露出。"
     },
     {
@@ -69,7 +99,13 @@
       "enName": "Grand Design Spiral (Sb)",
       "hubble": "Sb",
       "kind": "spiral",
-      "params": { "arms": 2, "tightness": 0.55, "bulge": 0.45, "flatness": 0.9, "armWidth": 0.4 },
+      "params": {
+        "arms": 2,
+        "tightness": 0.55,
+        "bulge": 0.45,
+        "flatness": 0.9,
+        "armWidth": 0.4
+      },
       "desc": "两条对称清晰的长旋臂从显眼核心一直延伸到边缘，如 M51。"
     },
     {
@@ -78,7 +114,13 @@
       "enName": "Open Loose Spiral (Sc)",
       "hubble": "Sc",
       "kind": "spiral",
-      "params": { "arms": 2, "tightness": 0.9, "bulge": 0.12, "flatness": 0.9, "armWidth": 0.55 },
+      "params": {
+        "arms": 2,
+        "tightness": 0.9,
+        "bulge": 0.12,
+        "flatness": 0.9,
+        "armWidth": 0.55
+      },
       "desc": "核心极小，旋臂张开近乎成环形，松散破碎地铺满大直径盘面。"
     },
     {
@@ -87,7 +129,13 @@
       "enName": "Flocculent Spiral",
       "hubble": "Sd",
       "kind": "spiral",
-      "params": { "arms": 4, "tightness": 0.65, "bulge": 0.1, "flatness": 0.9, "armWidth": 0.3 },
+      "params": {
+        "arms": 4,
+        "tightness": 0.65,
+        "bulge": 0.1,
+        "flatness": 0.9,
+        "armWidth": 0.3
+      },
       "desc": "没有连贯长臂，盘面上散布大量短小碎絮状的旋臂片段。"
     },
     {
@@ -96,7 +144,13 @@
       "enName": "Multi-Arm Spiral",
       "hubble": "Sc",
       "kind": "spiral",
-      "params": { "arms": 3, "tightness": 0.5, "bulge": 0.25, "flatness": 0.9, "armWidth": 0.45 },
+      "params": {
+        "arms": 3,
+        "tightness": 0.5,
+        "bulge": 0.25,
+        "flatness": 0.9,
+        "armWidth": 0.45
+      },
       "desc": "三条旋臂从较小核心对称展开，臂间夹角均匀、清晰可辨。"
     },
     {
@@ -105,7 +159,13 @@
       "enName": "Low Surface Brightness Disc (LSB)",
       "hubble": "Sd-",
       "kind": "spiral",
-      "params": { "arms": 2, "tightness": 0.35, "bulge": 0.05, "flatness": 0.8, "armWidth": 0.8 },
+      "params": {
+        "arms": 2,
+        "tightness": 0.35,
+        "bulge": 0.05,
+        "flatness": 0.8,
+        "armWidth": 0.8
+      },
       "desc": "大而弥散的暗淡盘面，几乎看不见核心，只有极宽极模糊的旋臂痕迹。"
     },
     {
@@ -114,7 +174,15 @@
       "enName": "Tightly Barred Spiral (SBa)",
       "hubble": "SBa",
       "kind": "barred-spiral",
-      "params": { "arms": 2, "tightness": 0.2, "bulge": 0.6, "flatness": 0.9, "armWidth": 0.25, "barLength": 0.35, "barWidth": 0.25 },
+      "params": {
+        "arms": 2,
+        "tightness": 0.2,
+        "bulge": 0.6,
+        "flatness": 0.9,
+        "armWidth": 0.25,
+        "barLength": 0.35,
+        "barWidth": 0.25
+      },
       "desc": "短棒两端生出缠绕紧密的旋臂，中央核球明显。"
     },
     {
@@ -123,7 +191,15 @@
       "enName": "Classic Barred Spiral (SBb)",
       "hubble": "SBb",
       "kind": "barred-spiral",
-      "params": { "arms": 2, "tightness": 0.55, "bulge": 0.35, "flatness": 0.9, "armWidth": 0.4, "barLength": 0.55, "barWidth": 0.2 },
+      "params": {
+        "arms": 2,
+        "tightness": 0.55,
+        "bulge": 0.35,
+        "flatness": 0.9,
+        "armWidth": 0.4,
+        "barLength": 0.55,
+        "barWidth": 0.2
+      },
       "desc": "两条明显旋臂从贯穿核心的长棒两端干净利落地展开。"
     },
     {
@@ -132,7 +208,15 @@
       "enName": "Open Barred Spiral (SBc)",
       "hubble": "SBc",
       "kind": "barred-spiral",
-      "params": { "arms": 2, "tightness": 0.85, "bulge": 0.1, "flatness": 0.9, "armWidth": 0.5, "barLength": 0.6, "barWidth": 0.15 },
+      "params": {
+        "arms": 2,
+        "tightness": 0.85,
+        "bulge": 0.1,
+        "flatness": 0.9,
+        "armWidth": 0.5,
+        "barLength": 0.6,
+        "barWidth": 0.15
+      },
       "desc": "细长棒延伸很远，旋臂大幅张开，核心几乎不可见。"
     },
     {
@@ -141,7 +225,15 @@
       "enName": "Barred Spiral with Ring (SB(rs)b)",
       "hubble": "SB(rs)b",
       "kind": "barred-spiral",
-      "params": { "arms": 2, "tightness": 0.45, "bulge": 0.4, "flatness": 0.9, "armWidth": 0.35, "barLength": 0.5, "barWidth": 0.2 },
+      "params": {
+        "arms": 2,
+        "tightness": 0.45,
+        "bulge": 0.4,
+        "flatness": 0.9,
+        "armWidth": 0.35,
+        "barLength": 0.5,
+        "barWidth": 0.2
+      },
       "desc": "棒的两端由一圈明亮内环衔接，旋臂从环外缘接续展开，三重结构同现。"
     },
     {
@@ -150,7 +242,12 @@
       "enName": "Hoag-Type Ring Galaxy",
       "hubble": "Ring",
       "kind": "ring",
-      "params": { "ringRadius": 0.55, "ringWidth": 0.25, "bulge": 0.85, "flatness": 0.9 },
+      "params": {
+        "ringRadius": 0.55,
+        "ringWidth": 0.25,
+        "bulge": 0.85,
+        "flatness": 0.9
+      },
       "desc": "明亮圆润的核心孤悬中央，外围一圈完整圆环，中间是空旷的间隙。"
     },
     {
@@ -159,7 +256,12 @@
       "enName": "Cartwheel Galaxy",
       "hubble": "Pec",
       "kind": "ring",
-      "params": { "ringRadius": 0.85, "ringWidth": 0.18, "bulge": 0.1, "flatness": 0.85 },
+      "params": {
+        "ringRadius": 0.85,
+        "ringWidth": 0.18,
+        "bulge": 0.1,
+        "flatness": 0.85
+      },
       "desc": "巨大的外环占据整个视野，中心只有微弱残核，环内偶见辐条状暗纹。"
     },
     {
@@ -168,7 +270,11 @@
       "enName": "Dwarf Irregular (Irr I / LMC type)",
       "hubble": "Irr I",
       "kind": "irregular",
-      "params": { "lumps": 4, "spread": 0.5, "flatness": 0.55 },
+      "params": {
+        "lumps": 4,
+        "spread": 0.5,
+        "flatness": 0.55
+      },
       "desc": "中等大小的不规则亮斑，几个明亮恒星形成区松散聚在一侧，隐约有一条短棒痕迹。"
     },
     {
@@ -177,7 +283,11 @@
       "enName": "Peculiar Irregular (Irr II)",
       "hubble": "Irr II",
       "kind": "irregular",
-      "params": { "lumps": 6, "spread": 0.8, "flatness": 0.3 },
+      "params": {
+        "lumps": 6,
+        "spread": 0.8,
+        "flatness": 0.3
+      },
       "desc": "完全无对称性的混乱亮块群，多个爆发状恒星形成区向不同方向甩开。"
     },
     {
@@ -186,7 +296,10 @@
       "enName": "Clumpy Starburst (chain of clumps)",
       "hubble": "Irr II",
       "kind": "clumpy",
-      "params": { "clumps": 8, "spread": 0.7 },
+      "params": {
+        "clumps": 8,
+        "spread": 0.7
+      },
       "desc": "一串大大小小的明亮团块大致排成弧线，像一挂珠链，无任何盘面结构。"
     },
     {
@@ -195,7 +308,10 @@
       "enName": "Blue Compact Dwarf (clumpy)",
       "hubble": "BCD",
       "kind": "clumpy",
-      "params": { "clumps": 4, "spread": 0.35 },
+      "params": {
+        "clumps": 4,
+        "spread": 0.35
+      },
       "desc": "小型紧凑的星系，中央一个特别亮的团块，周围簇拥几个次亮团块。"
     },
     {
@@ -204,7 +320,10 @@
       "enName": "Tadpole Galaxy",
       "hubble": "Pec",
       "kind": "filament",
-      "params": { "bends": 1, "thickness": 0.25 },
+      "params": {
+        "bends": 1,
+        "thickness": 0.25
+      },
       "desc": "一端是明亮的头部主体，身后拖着一条细长微微弯曲的恒星尾巴。"
     },
     {
@@ -213,7 +332,10 @@
       "enName": "Double Tidal-Tail Merger",
       "hubble": "Pec",
       "kind": "filament",
-      "params": { "bends": 2, "thickness": 0.35 },
+      "params": {
+        "bends": 2,
+        "thickness": 0.35
+      },
       "desc": "中央亮核向相反方向甩出两条弯折的弧形潮汐尾，整体呈 V 字形。"
     },
     {
@@ -222,7 +344,10 @@
       "enName": "Antennae Merging Pair",
       "hubble": "Pec",
       "kind": "double-core",
-      "params": { "separation": 0.45, "bridge": 0.6 },
+      "params": {
+        "separation": 0.45,
+        "bridge": 0.6
+      },
       "desc": "两个正在碰撞的明亮星系核由一条尘埃恒星桥相连，外围伸出细长触须。"
     },
     {
@@ -231,7 +356,10 @@
       "enName": "Final-Coalescence Double Nucleus",
       "hubble": "Pec",
       "kind": "double-core",
-      "params": { "separation": 0.15, "bridge": 0.9 },
+      "params": {
+        "separation": 0.15,
+        "bridge": 0.9
+      },
       "desc": "两个核球几乎贴在一起，被浓密交换物质完全包裹，轮廓浑浊不清。"
     },
     {
@@ -240,7 +368,11 @@
       "enName": "Sombrero-Type (bulge + rim disc)",
       "hubble": "SA(s)a",
       "kind": "lenticular",
-      "params": { "flatness": 0.95, "bulge": 0.95, "axisRatio": 0.28 },
+      "params": {
+        "flatness": 0.95,
+        "bulge": 0.95,
+        "axisRatio": 0.28
+      },
       "desc": "巨大球状核球侧对视线，下方叠着一圈带尘埃带的宽大薄盘，形如草帽。"
     },
     {
@@ -249,7 +381,11 @@
       "enName": "Dwarf Elliptical (dE)",
       "hubble": "dE",
       "kind": "elliptical",
-      "params": { "flatness": 0.4, "bulge": 0.7, "axisRatio": 0.7 },
+      "params": {
+        "flatness": 0.4,
+        "bulge": 0.7,
+        "axisRatio": 0.7
+      },
       "desc": "比矮椭球稍亮稍紧的小椭圆光斑，靠近大星系的伴星系典型形态。"
     },
     {
@@ -258,7 +394,13 @@
       "enName": "Edge-on Spiral",
       "hubble": "Sb",
       "kind": "spiral",
-      "params": { "arms": 2, "tightness": 0.5, "bulge": 0.55, "flatness": 0.97, "armWidth": 0.2 },
+      "params": {
+        "arms": 2,
+        "tightness": 0.5,
+        "bulge": 0.55,
+        "flatness": 0.97,
+        "armWidth": 0.2
+      },
       "desc": "侧对视线的薄盘如一片透镜，中央核球隆起，旋臂只在盘缘露出一点点。"
     },
     {
@@ -267,7 +409,11 @@
       "enName": "HI-Cloud Irregular",
       "hubble": "Irr",
       "kind": "irregular",
-      "params": { "lumps": 3, "spread": 0.9, "flatness": 0.2 },
+      "params": {
+        "lumps": 3,
+        "spread": 0.9,
+        "flatness": 0.2
+      },
       "desc": "极其稀疏弥散的气体云状星系，三小团暗淡星光散布在大片空间里。"
     }
   ]

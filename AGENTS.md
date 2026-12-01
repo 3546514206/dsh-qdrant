@@ -114,6 +114,8 @@ export ELECTRON_RUN_AS_NODE=1
 - **改包名的残留必须当场清干净（B31）**：DSH 元信息校验要求「icon 所在包的 package.json name ≡ 插件 specifier 的包名」；profile 里残留的旧名孤儿 link 会成为裸名解析入口，让校验按旧名失败（报 icon must remain inside its package directory）。装/装回一律用完整 scoped 名；发布 npm 前用 `npm pack --dry-run` 解包核对三处名字契约一致，同版本不可重发，改内容必须升版本。
 - **client.js 多步编辑会触发渲染进程崩溃（2026-11-29 实证）**：DSH 客户端带 HMR，client.js 每次落盘都会被立即热加载进浏览器。把一次改动拆成多个 edit 分步落盘时，「半成品」中间态（语法残缺、声明重复）会被原样推给渲染进程。语法错误叠加星云大集合渲染的内存压力，曾直接 crash 掉 renderer（崩溃日志 `logs\crash-*.log` 里留下 `missing ) after argument list` 等半成品报错）。规避：①小改动尽量一次性写入（先想好完整代码，一次 edit 完成）；②连续多处改动（涉及同一文件多个 edit 才能自洽的），先 `plugin_manager set_plugin 'include:qdrant' false` 禁用插件，改完全部编辑后再启用；③绝不在用户正在拉取数据时重载（会杀掉拉取进度，另见既有教训）。
 
+- **任何需要向量化（embedText）的入口都必须在未配置时弹出 `EmbOnboard` 向导（2026-12-01 约定）**：向导是唯一的配置引导路径，不要新造"提示文字 + 指路设置页"的样式。写法：功能函数入口先判 `config.embUrl.trim()==='' || config.embModel.trim()===''`，是则 `setEmbWizardOpen(true)` 并 return（星云在 NebulaView runSearch、详情页在 CollectionDetail runSearch 各有一份守卫可照抄）；`EmbOnboard` 组件与 overlay 挂载点见 client.js 中 `function EmbOnboard` 与两处 `embWizardOpen ? h(EmbOnboard…)`。新增向量化功能时同步加守卫，否则用户只看到一句报错无路可走。
+
 ## 六、安装 / 重载 / 验证流程
 
 1. 改完代码先 `node --check client.js && node --check index.js`（本项目无构建步骤，源码即产物）。

@@ -1,7 +1,7 @@
 window.__ModuleLoader__.load({
   id: '@setsunayang/dsh-qdrant',
   factory(require) {
-    console.log('[dsh-qdrant] client build 20261130-37 (cross-session load count)');
+    console.log('[dsh-qdrant] client build 20261201-46 (cross-session load count)');
     const React = require('react');
     const h = React.createElement;
 
@@ -54,7 +54,7 @@ window.__ModuleLoader__.load({
       storageNote: '连接信息仅保存在本机的 DSH 客户端存储中。注意：本机其他程序或同源页面代码理论上可读取该存储，请勿在共享或不受信任的环境使用。',
       collections: '集合',
       refresh: '刷新',
-      loading: '加载中…（build 20261130-37）',
+      loading: '加载中…（build 20261201-46）',
       empty: '服务器上还没有集合。',
       fetchFail: '加载失败',
       backToList: '返回集合列表',
@@ -114,6 +114,29 @@ window.__ModuleLoader__.load({
       nebulaClose: '关闭',
       nebulaNoData: '这个集合没能读到数据（服务端 scroll 返回 0 条），星云需要可 scroll 的点数据。',
       payloadEmpty: '该点没有 payload',
+      embOnboardTitle: '向量搜索还没有配置 Embedding 服务',
+      embOnboardWhyTitle: '为什么需要向量服务',
+      embOnboardWhyBody: '语义搜索要把你的查询文字变成向量再去 Qdrant 匹配，所以需要一个「文字 → 向量」的 Embedding 服务。向量维度需与集合一致（如 1024 维集合配 bge-m3）。',
+      embOnboardPathTitle: '选择一条路径',
+      embOnboardPathCloud: '云服务（最简单）',
+      embOnboardPathSelf: '自建服务',
+      embOnboardCloudStep: '以硅基流动（托管开源模型 bge-m3）为例，注册后在网站创建 API Token，把下面两项连同 Token 填进表单：',
+      embOnboardCloudUrlLabel: '① Embedding Base URL',
+      embOnboardCloudModelLabel: '② 模型名',
+      embOnboardCloudNote: '注意：查询文字会发送到该云服务。示例仅作演示，可换成任何兼容服务。',
+      embOnboardCloudFree: '免费说明：截至 2026-12-01，硅基流动的 BAAI/bge-m3 模型免费。若日后收费或下线，可切到「自建服务」页用 Ollama 离线跑同款模型（免费、数据不出本机）。',
+      embOnboardCloudSite: '打开硅基流动官网注册并创建 API Token ↗',
+      embOnboardSelfNote: '自建 = 把向量化服务跑在自己的电脑或服务器上，数据不出本机。不熟悉的话推荐用 Ollama（上面有教程）：① 安装 Ollama → ② 复制下面命令拉模型 → ③ 到下一步填表单。',
+      embOnboardSelfOllamaLabel: 'Ollama 服务地址（装好 Ollama 后就是这个，不用改）',
+      embOnboardSelfOpenAILabel: '其他向量化服务的地址（进阶：任何兼容 OpenAI 接口的向量化服务都可以，例如 Infinity 容器；不确定就用上面的 Ollama）',
+      embOnboardSelfPullLabel: '离线方案：先用 Ollama 拉取同款模型（免费、数据不出本机；教程见 runoob.com/ollama）',
+      embOnboardSelfTutorial: 'Ollama 安装与使用教程 ↗',
+      embOnboardFill: '填入下一步表单',
+      embOnboardFormTitle: '填写并测试',
+      embOnboardFormHint: '填好 Base URL 与模型名后点「测试向量服务」，通过后到下一步保存。',
+      embOnboardDoneTitle: '完成',
+      embOnboardDoneBody: '配置已保存，回到星云或集合详情即可语义搜索；之后可随时在设置页修改。',
+      embOnboardClose: '关闭',
     };
     const en = {
       tabTitle: 'Qdrant',
@@ -156,7 +179,7 @@ window.__ModuleLoader__.load({
       storageNote: 'Connection info is stored locally in this DSH client only. Note: other local programs or same-origin page code can in theory read it — avoid shared or untrusted environments.',
       collections: 'Collections',
       refresh: 'Refresh',
-      loading: 'Loading… (build 20261130-37)',
+      loading: 'Loading… (build 20261201-46)',
       empty: 'No collections on this server yet.',
       fetchFail: 'Failed to load',
       backToList: 'Back to collections',
@@ -216,6 +239,29 @@ window.__ModuleLoader__.load({
       nebulaClose: 'Close',
       nebulaNoData: 'No data could be read from this collection (the server returned 0 points for scroll); the nebula needs scrollable points.',
       payloadEmpty: 'No payload on this point',
+      embOnboardTitle: 'No embedding service configured for vector search yet',
+      embOnboardWhyTitle: 'Why an embedding service',
+      embOnboardWhyBody: 'Semantic search turns your query text into vectors before matching in Qdrant, so it needs a "text → vector" embedding service. Vector dimension must match the collection (e.g. a 1024-dim collection pairs with bge-m3).',
+      embOnboardPathTitle: 'Pick a path',
+      embOnboardPathCloud: 'Cloud service (easiest)',
+      embOnboardPathSelf: 'Self-hosted',
+      embOnboardCloudStep: 'Taking SiliconFlow (hosts the open-source bge-m3) as an example: register, create an API token on the site, then fill the two values below plus the token into the form:',
+      embOnboardCloudUrlLabel: '① Embedding Base URL',
+      embOnboardCloudModelLabel: '② Model name',
+      embOnboardCloudNote: 'Note: query text is sent to that cloud service. The example is a demo only — any compatible service works.',
+      embOnboardCloudFree: 'Free-tier note: as of 2026-12-01, BAAI/bge-m3 on SiliconFlow is free. If it is ever paid or discontinued, switch to the "Self-hosted" tab and run the same model offline with Ollama (free, nothing leaves your machine).',
+      embOnboardCloudSite: 'Open the SiliconFlow site to register and create an API token ↗',
+      embOnboardSelfNote: 'Self-hosted = running the embedding service on your own computer or server, so data never leaves it. If you are new to this, use Ollama (tutorial above): ① install Ollama → ② copy the command below to pull the model → ③ fill the form on the next step.',
+      embOnboardSelfOllamaLabel: 'Ollama service address (this is it once Ollama is installed — no change needed)',
+      embOnboardSelfOpenAILabel: 'Other embedding services (advanced: anything with an OpenAI-compatible API works, e.g. an Infinity container; when unsure, stick with Ollama above)',
+      embOnboardSelfPullLabel: 'Offline path: pull the same model with Ollama first (free, nothing leaves your machine; tutorial at runoob.com/ollama)',
+      embOnboardSelfTutorial: 'Ollama setup & usage tutorial ↗',
+      embOnboardFill: 'Fill into the form on the next step',
+      embOnboardFormTitle: 'Fill in and test',
+      embOnboardFormHint: 'After entering the Base URL and model name, click "Test embedding service"; once it passes, save on the next step.',
+      embOnboardDoneTitle: 'Done',
+      embOnboardDoneBody: 'Configuration saved. Go back to the nebula view or collection detail to search semantically; you can change it anytime in Settings.',
+      embOnboardClose: 'Close',
     };
 
     // ---------------------------------------------------------------- config
@@ -1691,7 +1737,7 @@ window.__ModuleLoader__.load({
         }));
       }
 
-      return h('div', { style: padSm },
+      return h('div', { style: Object.assign({}, padSm, { position: 'relative' }) },
         header,
         createForm,
         noticeLine,
@@ -1710,6 +1756,7 @@ window.__ModuleLoader__.load({
       const [searching, setSearching] = React.useState(false);
       const [results, setResults] = React.useState(null);
       const [searchError, setSearchError] = React.useState(null);
+      const [embWizardOpen, setEmbWizardOpen] = React.useState(false);
       const [deleteArmed, setDeleteArmed] = React.useState(false);
 
       const applyFilter = () => {
@@ -1740,6 +1787,8 @@ window.__ModuleLoader__.load({
 
       const runSearch = async () => {
         if (query.trim() === '' || searching) return;
+        // No embedding service yet: open the wizard instead of searching.
+        if (!embReady) { setEmbWizardOpen(true); return; }
         setSearching(true); setSearchError(null); setResults(null);
         try {
           const vector = await embedText(config, query);
@@ -1770,6 +1819,8 @@ window.__ModuleLoader__.load({
 
       const embReady = config.embUrl.trim() !== '' && config.embModel.trim() !== '';
 
+      // The wizard opens on a search attempt, so the standing hint line is
+      // not needed here; errors render as plain red text.
       const searchPart = h('div', { style: { marginTop: 14 } },
         h('div', { style: { display: 'flex', gap: 8 } },
           h('input', {
@@ -1779,7 +1830,6 @@ window.__ModuleLoader__.load({
             onKeyDown: (e) => { if (e.key === 'Enter') runSearch(); },
           }),
           h('button', { className: 'dshq-btn', style: buttonStyle, onClick: runSearch }, searching ? t('searching') : t('searchGo'))),
-        !embReady ? h('div', { style: Object.assign({}, muted, { marginTop: 6 }) }, t('searchNeedsEmb')) : null,
         searchError !== null ? h('div', { style: { fontSize: 12, color: '#d0453c', margin: '8px 0 0' } }, searchError) : null,
         results !== null && (results.length === 0
           ? h('div', { style: Object.assign({}, muted, { margin: '8px 0 0' }) }, t('noResults'))
@@ -1864,7 +1914,8 @@ window.__ModuleLoader__.load({
                 detail.status ? stat(t('status'), detail.status) : null),
               searchPart,
               filterPart,
-              samplePart));
+              samplePart),
+        embWizardOpen ? h(EmbOnboard, { t, onDone: () => setEmbWizardOpen(false) }) : null);
     }
 
     // ------------------------------------------------------- right-bar body
@@ -2651,6 +2702,223 @@ window.__ModuleLoader__.load({
             }, step === NEBULA_ONBOARD_STEPS - 1 ? t('onboardFinish') : t('onboardNext')))));
     }
 
+    // Embedding onboarding wizard: same floating-window pattern as
+    // NebulaOnboard, but for the vector-embedding service. Short-lived
+    // overlay — it always starts from readConfig() and only persists on
+    // the explicit save in the last step.
+    const EMB_ONBOARD_STEPS = 4;
+    const EMB_ONBOARD_SAMPLES = {
+      cloud: { url: 'https://api.siliconflow.cn/v1', model: 'BAAI/bge-m3', proto: 'openai' },
+      self: { url: 'http://127.0.0.1:11434', model: 'bge-m3', proto: 'ollama' },
+    };
+    function EmbOnboard({ t, onDone }) {
+      const [step, setStep] = React.useState(0);
+      const [cloud, setCloud] = React.useState(true);
+      const initial = readConfig();
+      const [embUrl, setEmbUrl] = React.useState(() => initial.embUrl);
+      const [embModel, setEmbModel] = React.useState(() => initial.embModel);
+      const [embKey, setEmbKey] = React.useState(() => initial.embKey);
+      const [embProto, setEmbProto] = React.useState(() => initial.embProto);
+      const [status, setStatus] = React.useState(null);
+      // Protocol and sample fields follow the path chosen on step 2
+      // (cloud→siliconflow/openai, self→ollama) unless the user explicitly
+      // typed/picked a value in the form (the *Touched flags).
+      const [protoTouched, setProtoTouched] = React.useState(false);
+      const [urlTouched, setUrlTouched] = React.useState(false);
+      const [modelTouched, setModelTouched] = React.useState(false);
+      const sample = cloud ? EMB_ONBOARD_SAMPLES.cloud : EMB_ONBOARD_SAMPLES.self;
+      const statusColor = status === null ? undefined
+        : status.kind === 'ok' || status.kind === 'saved' ? '#2e8b46'
+        : status.kind === 'busy' ? 'var(--dsw-alias-label-tertiary)'
+        : '#d0453c';
+      // Prefill only when the form is untouched — never overwrite what the
+      // user typed (a filled URL also pins the protocol, so leave it alone).
+      const fillSample = () => {
+        if (embUrl.trim() !== '') return;
+        setEmbUrl(sample.url);
+        if (embModel.trim() === '') setEmbModel(sample.model);
+        setEmbProto(sample.proto);
+      };
+      const validate = () => {
+        if (embUrl.trim() === '' || embModel.trim() === '') return t('searchNeedsEmb');
+        const problem = urlProblem({ baseUrl: embUrl });
+        if (problem !== '') return problem.replace('Base URL', 'Embedding Base URL');
+        return null;
+      };
+      const runTest = async () => {
+        const problem = validate();
+        if (problem !== null) { setStatus({ kind: 'error', text: problem }); return; }
+        setStatus({ kind: 'busy', text: t('testing') });
+        try {
+          const vector = await embedText({ embUrl, embModel, embKey, embProto }, '连接测试');
+          setStatus({ kind: 'ok', text: t('testOk') + '（' + vector.length + ' 维）' });
+        } catch (error) {
+          setStatus({ kind: 'error', text: t('testFail') + ': ' + (error && error.message ? error.message : String(error)) });
+        }
+      };
+      const save = () => {
+        const problem = validate();
+        if (problem !== null) { setStatus({ kind: 'error', text: problem }); setStep(2); return; }
+        // Same store + same CustomEvent as the settings page, so every
+        // listener (nebula, detail search, settings form) refreshes at once.
+        writeConfig(Object.assign(readConfig(), { embUrl, embModel, embKey, embProto }));
+        onDone();
+      };
+      const segBtn = (label, active, onClick) => h('button', {
+        className: 'dshq-btn', onClick,
+        style: Object.assign({}, buttonStyle, {
+          padding: '4px 10px', fontSize: 11.5,
+          background: active ? '#DC244C' : 'transparent',
+          borderColor: active ? '#DC244C' : 'var(--dsw-alias-border-l3)',
+          color: active ? '#fff' : 'var(--dsw-alias-label-secondary)',
+        }),
+      }, label);
+      const win = {
+        position: 'absolute', left: '50%', top: '50%', transform: 'translate(-50%, -50%)',
+        width: 480, maxWidth: '92%', boxSizing: 'border-box',
+        background: 'var(--dsw-alias-bg-layer-1)',
+        border: '1px solid var(--dsw-alias-border-l3)', borderRadius: 12,
+        boxShadow: '0 12px 40px rgba(0,0,0,0.35)',
+        padding: '18px 20px 14px', zIndex: 30,
+      };
+      const titleStyle = { fontSize: 15, fontWeight: 600, margin: '0 0 4px', color: 'var(--dsw-alias-label-primary)' };
+      const bodyText = { fontSize: 12.5, lineHeight: '19px', color: 'var(--dsw-alias-label-secondary)' };
+      const label = { fontSize: 11.5, fontWeight: 600, color: 'var(--dsw-alias-label-primary)', margin: '6px 0 0' };
+      const dot = (i) => ({
+        width: 8, height: 8, borderRadius: '50%',
+        background: i === step ? '#DC244C' : 'var(--dsw-alias-border-l3)',
+        transition: 'background 0.15s',
+      });
+      let content = null;
+      if (step === 0) content = h('div', null,
+        h('div', { style: titleStyle }, t('embOnboardWhyTitle')),
+        h('div', { style: bodyText }, t('embOnboardWhyBody')));
+      else if (step === 1) content = h('div', null,
+        h('div', { style: titleStyle }, t('embOnboardPathTitle')),
+        h('div', { style: { display: 'flex', gap: 6, margin: '2px 0 8px' } },
+          segBtn(t('embOnboardPathCloud'), cloud, () => setCloud(true)),
+          segBtn(t('embOnboardPathSelf'), !cloud, () => setCloud(false))),
+        cloud ? h('div', null,
+          h('div', { style: bodyText }, t('embOnboardCloudStep')),
+          h('div', { style: label }, t('embOnboardCloudUrlLabel')),
+          h(NebulaCopyBlock, { code: EMB_ONBOARD_SAMPLES.cloud.url, copyLabel: t('onboardCopy'), copiedLabel: t('onboardCopied') }),
+          h('div', { style: label }, t('embOnboardCloudModelLabel')),
+          h(NebulaCopyBlock, { code: EMB_ONBOARD_SAMPLES.cloud.model, copyLabel: t('onboardCopy'), copiedLabel: t('onboardCopied') }),
+          // Real anchor so the user lands on the official site to register
+          // for the token; the webview opens external links in the browser.
+          h('a', {
+            href: 'https://cloud.siliconflow.cn/account/ak',
+            target: '_blank', rel: 'noreferrer noopener',
+            onClick: (e) => { e.stopPropagation(); },
+            style: {
+              display: 'inline-block', marginTop: 8, fontSize: 12.5,
+              color: '#DC244C', textDecoration: 'none', cursor: 'pointer',
+            },
+          }, t('embOnboardCloudSite')),
+          h('div', { style: Object.assign({}, bodyText, { marginTop: 6, lineHeight: '17px' }) }, t('embOnboardCloudFree')),
+          h('div', { style: Object.assign({}, bodyText, { marginTop: 4, lineHeight: '17px' }) }, t('embOnboardCloudNote')))
+        : h('div', null,
+          h('div', { style: bodyText }, t('embOnboardSelfNote')),
+          h('a', {
+            href: 'https://www.runoob.com/ollama/ollama-tutorial.html',
+            target: '_blank', rel: 'noreferrer noopener',
+            onClick: (e) => { e.stopPropagation(); },
+            style: {
+              display: 'inline-block', marginTop: 4, fontSize: 12.5,
+              color: '#DC244C', textDecoration: 'none', cursor: 'pointer',
+            },
+          }, t('embOnboardSelfTutorial')),
+          h('div', { style: label }, t('embOnboardSelfPullLabel')),
+          h(NebulaCopyBlock, { code: 'ollama pull bge-m3', copyLabel: t('onboardCopy'), copiedLabel: t('onboardCopied') }),
+          h('div', { style: label }, t('embOnboardSelfOllamaLabel')),
+          h(NebulaCopyBlock, { code: EMB_ONBOARD_SAMPLES.self.url, copyLabel: t('onboardCopy'), copiedLabel: t('onboardCopied') }),
+          h('div', { style: label }, t('embOnboardSelfOpenAILabel')),
+          h(NebulaCopyBlock, { code: 'http://127.0.0.1:9997/v1', copyLabel: t('onboardCopy'), copiedLabel: t('onboardCopied') }),
+          h('div', { style: label }, t('embOnboardCloudModelLabel')),
+          h(NebulaCopyBlock, { code: EMB_ONBOARD_SAMPLES.self.model, copyLabel: t('onboardCopy'), copiedLabel: t('onboardCopied') })),
+        h('label', {
+          onClick: fillSample,
+          style: {
+            display: 'inline-block', marginTop: 10, fontSize: 12.5,
+            color: '#DC244C', textDecoration: 'underline', cursor: 'pointer',
+          },
+        }, t('embOnboardFill')));
+      else if (step === 2) content = h('div', null,
+        h('div', { style: titleStyle }, t('embOnboardFormTitle')),
+        h('div', { style: Object.assign({}, bodyText, { marginBottom: 6 }) }, t('embOnboardFormHint')),
+        h(Field, { label: t('embUrlLabel'), value: embUrl, onChange: (v) => { setEmbUrl(v); setUrlTouched(true); }, placeholder: t('embUrlPlaceholder') }),
+        h(SelectField, { label: t('embProtoLabel'), value: embProto, onChange: (v) => { setEmbProto(v); setProtoTouched(true); } },
+          h('option', { value: 'openai' }, t('embProtoOpenAI')),
+          h('option', { value: 'ollama' }, t('embProtoOllama')),
+          h('option', { value: 'ollama-legacy' }, t('embProtoOllamaLegacy'))),
+        h(Field, { label: t('embModelLabel'), value: embModel, onChange: (v) => { setEmbModel(v); setModelTouched(true); }, placeholder: t('embModelPlaceholder') }),
+        h(Field, { label: t('embKeyLabel'), value: embKey, onChange: setEmbKey, placeholder: t('embKeyPlaceholder'), type: 'password' }),
+        h('div', { style: { display: 'flex', gap: 8, alignItems: 'center', marginTop: 12 } },
+          h('button', {
+            className: 'dshq-btn',
+            style: Object.assign({}, buttonStyle, { padding: '5px 12px' }),
+            onClick: runTest,
+          }, t('embTest')),
+          status !== null ? h('span', { style: { fontSize: 12, color: statusColor } }, status.text) : null));
+      else content = h('div', null,
+        h('div', { style: titleStyle }, t('embOnboardDoneTitle')),
+        h('div', { style: bodyText }, t('embOnboardDoneBody')),
+        status !== null ? h('div', { style: { fontSize: 12, color: statusColor, marginTop: 6 } }, status.text) : null);
+      return h('div', {
+        style: {
+          position: 'absolute', left: 0, right: 0, top: 0, bottom: 0,
+          background: 'radial-gradient(ellipse at 50% 45%, rgba(220,36,76,0.10), rgba(0,0,0,0) 70%)',
+          zIndex: 30,
+        },
+      },
+        h('div', { style: win },
+          h('div', {
+            style: {
+              position: 'absolute', right: 10, top: 8, cursor: 'pointer',
+              fontSize: 14, lineHeight: '18px', color: 'var(--dsw-alias-label-tertiary)',
+            },
+            title: t('embOnboardClose'),
+            onClick: onDone,
+          }, '×'),
+          h('div', { style: { fontSize: 11.5, fontWeight: 600, color: '#DC244C', letterSpacing: 0.4 } },
+            'QDRANT'),
+          h('div', { style: { fontSize: 14, fontWeight: 600, margin: '2px 0 10px', color: 'var(--dsw-alias-label-primary)', paddingRight: 18 } },
+            t('embOnboardTitle')),
+          h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, marginBottom: 10 } },
+            Array.from({ length: EMB_ONBOARD_STEPS }, (_, i) => h('div', { key: i, style: dot(i) })),
+            h('span', { style: Object.assign({}, muted, { marginLeft: 4 }) }, (step + 1) + ' / ' + EMB_ONBOARD_STEPS)),
+          content,
+          h('div', { style: { display: 'flex', justifyContent: 'space-between', marginTop: 14 } },
+            h('button', {
+              className: 'dshq-btn',
+              style: Object.assign({}, buttonStyle, { padding: '5px 12px', visibility: step === 0 ? 'hidden' : 'visible' }),
+              onClick: () => { setStatus(null); setStep(step - 1); },
+            }, t('onboardPrev')),
+            step < EMB_ONBOARD_STEPS - 1
+              ? h('button', {
+                className: 'dshq-btn',
+                style: Object.assign({}, buttonStyle, { padding: '5px 14px', background: '#DC244C', borderColor: '#DC244C', color: '#fff' }),
+                onClick: () => {
+                  setStatus(null);
+                  // Leaving the path step: the form lands prefilled with the
+                  // chosen path's sample (empty fields only — never overwrite
+                  // what the user typed), protocol follows too unless the
+                  // user already picked one.
+                  if (step === 1) {
+                    if (!protoTouched) setEmbProto(sample.proto);
+                    if (!urlTouched) setEmbUrl(sample.url);
+                    if (!modelTouched) setEmbModel(sample.model);
+                  }
+                  setStep(step + 1);
+                },
+              }, t('onboardNext'))
+              : h('button', {
+                className: 'dshq-btn',
+                style: Object.assign({}, buttonStyle, { padding: '5px 14px', background: '#DC244C', borderColor: '#DC244C', color: '#fff' }),
+                onClick: save,
+              }, t('save')))));
+    }
+
     function NebulaView({ t }) {
       const [config, setConfig] = React.useState(readConfig);
       const [collections, setCollections] = React.useState(null);
@@ -2674,6 +2942,7 @@ window.__ModuleLoader__.load({
       const [query, setQuery] = React.useState('');
       const [searching, setSearching] = React.useState(false);
       const [searchError, setSearchError] = React.useState(() => nebulaCache.searchError || null);
+      const [embWizardOpen, setEmbWizardOpen] = React.useState(false);
       const [hitIds, setHitIds] = React.useState(() => nebulaCache.hits || null); // Set<number> of indices
       const [limit, setLimit] = React.useState(() => Math.min(clampLoadPoints(config.nebulaPoints), clampQuota(config.nebulaMaxPoints)));
       const [limitText, setLimitText] = React.useState(() => String(Math.min(clampLoadPoints(config.nebulaPoints), clampQuota(config.nebulaMaxPoints))));
@@ -3102,6 +3371,8 @@ window.__ModuleLoader__.load({
 
       const runSearch = async () => {
         if (query.trim() === '' || searching || sel.length === 0) return;
+        // No embedding service yet: open the wizard instead of searching.
+        if (config.embUrl.trim() === '' || config.embModel.trim() === '') { setEmbWizardOpen(true); return; }
         setSearching(true); uSearchError(null); uHits(null);
         try {
           const vector = await embedText(config, query);
@@ -3385,6 +3656,13 @@ window.__ModuleLoader__.load({
           })));
         })();
 
+      // Inline line under the toolbar: search errors surface here (they were
+      // previously only stored). The NEED_EMB_CONFIG case never reaches this
+      // any more — runSearch opens the wizard directly instead.
+      const nebulaSearchLine = searchError !== null
+        ? h('div', { style: { fontSize: 12, color: '#d0453c', padding: '6px 12px 0' } }, searchError)
+        : null;
+
       const body = !isConfigured(config)
         ? h('div', { style: { position: 'relative', flex: 1, minHeight: 0 } }, h(NebulaOnboard, { t }))
         : h('div', {
@@ -3393,6 +3671,7 @@ window.__ModuleLoader__.load({
           },
         },
           toolbar,
+          nebulaSearchLine,
           h('div', { ref: stageRef, style: { position: 'relative', flex: 1, minHeight: 0 } },
             data && data.coords
               ? h(NebulaCanvas, {
@@ -3425,7 +3704,8 @@ window.__ModuleLoader__.load({
                 pointerEvents: 'none', zIndex: 5,
               },
             }, statusLine) : null,
-            detailBubble));
+            detailBubble),
+          embWizardOpen ? h(EmbOnboard, { t, onDone: () => setEmbWizardOpen(false) }) : null);
 
       return h('div', {
         style: { width: '100%', flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' },
