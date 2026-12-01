@@ -56,8 +56,8 @@ dsh plugin --profile web add @setsunayang/dsh-qdrant
 
 ## 使用向量搜索
 
-1. 部署任意 OpenAI 兼容 Embedding 服务（如 [Infinity](https://github.com/michaelf34/infinity) 加载 bge-m3），或使用 Ollama 的 embedding 接口。
-2. 在 DSH 设置 →「Qdrant 设置」→「Embedding 服务」选择协议，填入 Base URL、模型名、API Key。
+1. 部署一个 Embedding 服务，三选一：**硅基流动**云服务（托管开源模型 BAAI/bge-m3，截至 2026-12-01 免费，[注册并创建 API Token](https://cloud.siliconflow.cn/account/ak)）、**Ollama**（本地离线，`ollama pull bge-m3`，[教程](https://www.runoob.com/ollama/ollama-tutorial.html)），或任意 OpenAI 兼容服务（如 [Infinity](https://github.com/michaelf34/infinity) 加载 bge-m3）。
+2. 最省事的路：在星云或集合详情页点「搜索」，没配置时会**直接弹出四步配置向导**，选服务方式后表单自动预填，填个 Token 就能测试保存。也可以手动去 DSH 设置 →「Qdrant 设置」→「Embedding 服务」填。
 3. 注意：Embedding 模型维度必须与集合建集合时的向量维度一致（bge-m3 为 1024 维）。
 
 ## 说明
