@@ -227,3 +227,11 @@
 - **根因分析（回滚前审查 + 事后归纳）**：①zoom 只缩放屏幕半径 R，不改变世界坐标——中心偏移后的星系在缩放/旋转时的视差行为与单星系直觉不符，「下坠感」源于偏移后的 y 错层在投影中随 zoom 变化的相对位移；②固定针孔相机 DIST=3.2：环形布局半径 ≥1.8 时背侧星系越过相机平面（审查员 C1，未及修复用户已否决）；③zoom0 的密度公式与"放大倍率"语义方向曾出错（designer 给的公式是放大而非缩小，主 agent 手动反向）。叠加起来：改动横跨「加载采样 / 提交数据结构 / 引擎状态 / 投影内层循环 / React 效应」五层，一次重载引入太多变量，无法定位用户所见现象的具体层次。
 - **修复**：`git checkout -- client.js` 整体回滚到 commit 1892136（build 20261201-46，向导功能不受影响），重载验证。
 - **启示**：①「每点多一个中心偏移 + 两个自适应标量」看似最小改动，实际触了投影内层循环这个全插件最敏感的部位——星云渲染的改动必须一次只动一层，层间验证（先中心偏移、确认无感，再动缩放）；②/star 交互（拖拽/滚轮）与新增世界坐标偏移的耦合在设计期就要推演，不能只验证静态画面；③team 审查能抓住代码级问题（C1 确实是真 bug），但抓不住「用户体验方向是否正确」——大改造先做一个 30 行的效果原型给用户看，再写完整实现；④用户报告"严重破坏"时第一动作是回滚保功能，不是继续修。
+
+### B36 · inline style 压死全部 CSS 交互反馈（2026-12-03 修复）
+- **现象**：为统一交互语言给 `.dshq-btn`/`.dshq-field` 写了 hover/active/focus 的 CSS 规则（背景加深、边框提亮、focus ring），但 22 处按钮 + 9 处输入框的反馈在浏览器里全部无效果，只有 `.dshq-link` 的 opacity 和 focus-visible outline 活着。
+- **根因**：CSS 规范事实——**inline style（style 属性）在级联中高于一切选择器规则（唯一例外 `!important`），`:hover/:active` 伪类只提高选择器 specificity，不越过 style 属性**。buttonStyle（`background` + `border`）与 inputStyle（`border`）恰好都把要被 hover/focus 改变的属性写成了 inline，规则 100% 被压死。两轮 team 审查都没抓到，直到用户问「效果是不是都取消了」才专项验证发现。
+- **修复**：基础值搬家——buttonStyle 删 `background`/`border`、inputStyle 删 `border`，改由 `<style>` 里的类规则给（`.dshq-btn{border:…;background:…}`、`.dshq-field{border:…}`）。需要不同外观的覆盖（品牌红主按钮、删除确认红边、limitFlash 背景）仍写 inline——inline 赢类规则，正好是覆盖语义。segBtn 非 active 分支的 `background:'transparent'` 也删掉（改 undefined，React 忽略），让 hover tint 对非选中段生效。
+- **连带修复**：CopyBlock 复制失败静默（`clipboard.writeText().then(done, () => {})` 空失败回调）——失败回调改走 legacy textarea 路径。
+- **启示**：①「样式表 + 类名 + inline 基础值」三者混用时，凡是想让 CSS 伪类改变的属性，绝不能出现在 inline 里；②审查时「代码写对了」不等于「运行时生效」——CSS 级联这类静态审查容易漏，要用浏览器实测（或至少专项规范推演）验证视觉效果；③修复模式「基础值进类、覆盖值进 inline」天然分层：类=默认态+伪类态，inline=特例态，优先级顺序恰好等于语义顺序。
+- **复审补遗（同日）**：①集合行 rowStyle 常驻 inline background 把 `:active` 也压死（挂 dshq-btn 的注释宣称失效）——非悬停分支改 `undefined`，基础 paint 落到类，按压反馈生效；②legacy 复制路径不检查 `execCommand('copy')` 返回值（失败返回 false 不抛错，会假报「已复制」）——改为检查返回值再 done()。

@@ -1,7 +1,7 @@
 window.__ModuleLoader__.load({
   id: '@setsunayang/dsh-qdrant',
   factory(require) {
-    console.log('[dsh-qdrant] client build 20261203-50 (single-collection picker)');
+    console.log('[dsh-qdrant] client build 20261203-57 (review fixes)');
     const React = require('react');
     const h = React.createElement;
 
@@ -54,7 +54,7 @@ window.__ModuleLoader__.load({
       storageNote: '连接信息仅保存在本机的 DSH 客户端存储中。注意：本机其他程序或同源页面代码理论上可读取该存储，请勿在共享或不受信任的环境使用。',
       collections: '集合',
       refresh: '刷新',
-      loading: '加载中…（build 20261203-50）',
+      loading: '加载中…（build 20261203-57）',
       empty: '服务器上还没有集合。',
       fetchFail: '加载失败',
       backToList: '返回集合列表',
@@ -179,7 +179,7 @@ window.__ModuleLoader__.load({
       storageNote: 'Connection info is stored locally in this DSH client only. Note: other local programs or same-origin page code can in theory read it — avoid shared or untrusted environments.',
       collections: 'Collections',
       refresh: 'Refresh',
-      loading: 'Loading… (build 20261203-50)',
+      loading: 'Loading… (build 20261203-57)',
       empty: 'No collections on this server yet.',
       fetchFail: 'Failed to load',
       backToList: 'Back to collections',
@@ -1450,15 +1450,17 @@ window.__ModuleLoader__.load({
       width: '100%', boxSizing: 'border-box', padding: '8px 10px', fontSize: 13,
       color: 'var(--dsw-alias-label-primary)',
       background: 'var(--dsw-alias-bg-layer-1)',
-      border: '1px solid var(--dsw-alias-border-l3)',
+      // No border here: base paint lives in the .dshq-field CSS rule — inline
+      // border would kill the hover/focus border feedback (2026-12-03).
       borderRadius: 'var(--dsw-radius-xl, 8px)', outline: 'none',
     };
     const buttonStyle = {
       padding: '6px 12px', fontSize: 12, cursor: 'pointer',
-      border: '1px solid var(--dsw-alias-border-l3)',
       borderRadius: 'var(--dsw-radius-xl, 8px)',
-      background: 'var(--dsw-alias-bg-layer-1)',
       color: 'var(--dsw-alias-label-primary)',
+      // No background/border here: base paint lives in the .dshq-btn CSS rule.
+      // Inline styles beat any stylesheet selector, so keeping them inline
+      // would kill the hover/active tints (found by review, 2026-12-03).
     };
     const noteStyle = { fontSize: 12, color: 'var(--dsw-alias-label-tertiary)', marginTop: 16 };
     const muted = { fontSize: 12, color: 'var(--dsw-alias-label-tertiary)' };
@@ -1473,7 +1475,10 @@ window.__ModuleLoader__.load({
       cursor: 'pointer', textAlign: 'left',
       border: '1px solid var(--dsw-alias-border-l3)',
       borderRadius: 'var(--dsw-radius-xl, 8px)',
-      background: hovered ? 'var(--dsw-alias-interactive-bg-hover)' : 'var(--dsw-alias-bg-layer-1)',
+      // Rest state omits background (undefined → React drops the property)
+      // so the .dshq-btn class base paint applies and the CSS :active press
+      // tint can fire — an always-present inline background would kill it.
+      background: hovered ? 'var(--dsw-alias-interactive-bg-hover)' : undefined,
       color: 'var(--dsw-alias-label-primary)',
       transition: 'background 120ms ease',
     });
@@ -1492,6 +1497,7 @@ window.__ModuleLoader__.load({
       return h('label', null,
         h('span', { style: labelStyle }, label),
         h('input', {
+          className: 'dshq-field',
           style: inputStyle, value, placeholder,
           type: type ?? 'text', spellCheck: false,
           onChange: (event) => onChange(event.target.value),
@@ -1506,6 +1512,7 @@ window.__ModuleLoader__.load({
         h('span', { style: labelStyle }, label),
         h('div', { style: { position: 'relative' } },
           h('select', {
+            className: 'dshq-field',
             style: Object.assign({}, inputStyle, {
               appearance: 'none', WebkitAppearance: 'none',
               paddingRight: 30, cursor: 'pointer', height: 36,
@@ -1519,6 +1526,32 @@ window.__ModuleLoader__.load({
               color: 'var(--dsw-alias-label-tertiary)',
             },
           }, '▾')));
+    }
+
+    // Inline <select> for the nebula toolbar: same appearance:none + chevron
+    // language as SelectField, but sized to sit inside the toolbar row (no
+    // field label, compact padding). Both toolbar dropdowns (collection
+    // picker, galaxy shape) render through this one helper so their box
+    // height, radius and arrow can never drift apart again — before this,
+    // the shape dropdown was native while the collection picker was styled,
+    // and the two sat side by side visibly mismatched.
+    function InlineSelect({ value, title, onChange, style, children }) {
+      return h('div', { style: { position: 'relative', display: 'inline-flex', alignItems: 'center' } },
+        h('select', {
+          className: 'dshq-field',
+          style: Object.assign({}, inputStyle, {
+            width: 'auto', maxWidth: 260, padding: '5px 26px 5px 8px', fontSize: 12,
+            appearance: 'none', WebkitAppearance: 'none', cursor: 'pointer',
+            textOverflow: 'ellipsis',
+          }, style),
+          value, title, onChange: (e) => onChange(e.target.value),
+        }, children),
+        h('span', {
+          style: {
+            position: 'absolute', right: 9, fontSize: 10, lineHeight: 1,
+            pointerEvents: 'none', color: 'var(--dsw-alias-label-tertiary)',
+          },
+        }, '▾'));
     }
 
     // Spin control: a slider (0..4, step 0.05) next to a number box. Both
@@ -1540,6 +1573,7 @@ window.__ModuleLoader__.load({
           }),
           h('input', {
             type: 'text', inputMode: 'decimal', 'aria-label': label,
+            className: 'dshq-field',
             style: Object.assign({}, inputStyle, { width: 84, flexShrink: 0 }),
             value, placeholder, spellCheck: false,
             onChange: (e) => onChange(e.target.value),
@@ -1594,6 +1628,7 @@ window.__ModuleLoader__.load({
       const [hovered, setHovered] = React.useState(false);
 
       return h('button', {
+        className: 'dshq-btn', // row already hovers via rowStyle; this adds the press feedback
         style: rowStyle(hovered), onClick: () => onOpen(name),
         onMouseEnter: () => setHovered(true), onMouseLeave: () => setHovered(false),
         title: t('openDetail'),
@@ -1669,6 +1704,7 @@ window.__ModuleLoader__.load({
         h('label', null,
           h('span', { style: labelStyle }, t('newDistanceLabel')),
           h('select', {
+            className: 'dshq-field',
             style: inputStyle, value: nDistance,
             onChange: (e) => setNDistance(e.target.value),
           },
@@ -1826,6 +1862,7 @@ window.__ModuleLoader__.load({
       const searchPart = h('div', { style: { marginTop: 14 } },
         h('div', { style: { display: 'flex', gap: 8 } },
           h('input', {
+            className: 'dshq-field',
             style: inputStyle, value: query, placeholder: t('searchPlaceholder'),
             spellCheck: false,
             onChange: (e) => setQuery(e.target.value),
@@ -1849,6 +1886,7 @@ window.__ModuleLoader__.load({
 
       const filterPart = h('div', { style: { marginTop: 14 } },
         h('input', {
+          className: 'dshq-field',
           style: inputStyle, value: filterText, placeholder: t('filterLabel'),
           spellCheck: false,
           onChange: (e) => setFilterText(e.target.value),
@@ -2575,18 +2613,26 @@ window.__ModuleLoader__.load({
       const [copied, setCopied] = React.useState(false);
       const copy = () => {
         const done = () => { setCopied(true); setTimeout(() => setCopied(false), 1600); };
+        // Legacy textarea path — also the fallback when the clipboard API
+        // rejects (permission denied used to end in a silent no-op).
+        const legacy = () => {
+          try {
+            const ta = document.createElement('textarea');
+            ta.value = code; ta.style.position = 'fixed'; ta.style.opacity = '0';
+            document.body.appendChild(ta); ta.select();
+            // execCommand signals failure by returning false (no throw) —
+            // only claim success when the copy actually went through.
+            if (document.execCommand('copy')) { document.body.removeChild(ta); done(); }
+            else document.body.removeChild(ta);
+          } catch (e) { /* selection API unavailable — user can still select manually */ }
+        };
         try {
           if (navigator.clipboard && navigator.clipboard.writeText) {
-            navigator.clipboard.writeText(code).then(done, () => {});
+            navigator.clipboard.writeText(code).then(done, legacy);
             return;
           }
         } catch (e) { /* fall through to legacy path */ }
-        try {
-          const ta = document.createElement('textarea');
-          ta.value = code; ta.style.position = 'fixed'; ta.style.opacity = '0';
-          document.body.appendChild(ta); ta.select();
-          document.execCommand('copy'); document.body.removeChild(ta); done();
-        } catch (e) { /* selection API unavailable — user can still select manually */ }
+        legacy();
       };
       return h('div', { style: { display: 'flex', alignItems: 'stretch', gap: 6, margin: '6px 0 2px' } },
         h('code', {
@@ -2626,8 +2672,8 @@ window.__ModuleLoader__.load({
         className: 'dshq-btn', onClick,
         style: Object.assign({}, buttonStyle, {
           padding: '4px 10px', fontSize: 11.5,
-          background: active ? '#DC244C' : 'transparent',
-          borderColor: active ? '#DC244C' : 'var(--dsw-alias-border-l3)',
+          background: active ? '#DC244C' : undefined,
+          borderColor: active ? '#DC244C' : undefined,
           color: active ? '#fff' : 'var(--dsw-alias-label-secondary)',
         }),
       }, label);
@@ -2662,6 +2708,7 @@ window.__ModuleLoader__.load({
         h('div', { style: Object.assign({}, muted, { margin: '6px 0 2px' }) }, t('onboardStepRun')),
         h(NebulaCopyBlock, { code: dockerRun, copyLabel: t('onboardCopy'), copiedLabel: t('onboardCopied') }),
         h('label', {
+          className: 'dshq-link',
           style: { display: 'flex', alignItems: 'flex-start', gap: 6, margin: '8px 0 0', cursor: 'pointer' },
           onClick: () => setWithToken(!withToken),
         },
@@ -2770,8 +2817,8 @@ window.__ModuleLoader__.load({
         className: 'dshq-btn', onClick,
         style: Object.assign({}, buttonStyle, {
           padding: '4px 10px', fontSize: 11.5,
-          background: active ? '#DC244C' : 'transparent',
-          borderColor: active ? '#DC244C' : 'var(--dsw-alias-border-l3)',
+          background: active ? '#DC244C' : undefined,
+          borderColor: active ? '#DC244C' : undefined,
           color: active ? '#fff' : 'var(--dsw-alias-label-secondary)',
         }),
       }, label);
@@ -2809,6 +2856,7 @@ window.__ModuleLoader__.load({
           // Real anchor so the user lands on the official site to register
           // for the token; the webview opens external links in the browser.
           h('a', {
+            className: 'dshq-link',
             href: 'https://cloud.siliconflow.cn/account/ak',
             target: '_blank', rel: 'noreferrer noopener',
             onClick: (e) => { e.stopPropagation(); },
@@ -2822,6 +2870,7 @@ window.__ModuleLoader__.load({
         : h('div', null,
           h('div', { style: bodyText }, t('embOnboardSelfNote')),
           h('a', {
+            className: 'dshq-link',
             href: 'https://www.runoob.com/ollama/ollama-tutorial.html',
             target: '_blank', rel: 'noreferrer noopener',
             onClick: (e) => { e.stopPropagation(); },
@@ -2839,6 +2888,7 @@ window.__ModuleLoader__.load({
           h('div', { style: label }, t('embOnboardCloudModelLabel')),
           h(NebulaCopyBlock, { code: EMB_ONBOARD_SAMPLES.self.model, copyLabel: t('onboardCopy'), copiedLabel: t('onboardCopied') })),
         h('label', {
+          className: 'dshq-link',
           onClick: fillSample,
           style: {
             display: 'inline-block', marginTop: 10, fontSize: 12.5,
@@ -2875,6 +2925,7 @@ window.__ModuleLoader__.load({
       },
         h('div', { style: win },
           h('div', {
+            className: 'dshq-link',
             style: {
               position: 'absolute', right: 10, top: 8, cursor: 'pointer',
               fontSize: 14, lineHeight: '18px', color: 'var(--dsw-alias-label-tertiary)',
@@ -2943,6 +2994,16 @@ window.__ModuleLoader__.load({
       const [hitIds, setHitIds] = React.useState(() => nebulaCache.hits || null); // Set<number> of indices
       const [limit, setLimit] = React.useState(() => Math.min(clampLoadPoints(config.nebulaPoints), clampQuota(config.nebulaMaxPoints)));
       const [limitText, setLimitText] = React.useState(() => String(Math.min(clampLoadPoints(config.nebulaPoints), clampQuota(config.nebulaMaxPoints))));
+      // Brief background pulse on the limit input: commitLimit intentionally
+      // does nothing to the sky when the committed value equals the loaded
+      // limit, and a silent no-op read as "Enter is broken" — pulse instead,
+      // using the same press tint buttons get (one interaction language).
+      const [limitFlash, setLimitFlash] = React.useState(false);
+      React.useEffect(() => {
+        if (!limitFlash) return;
+        const t = setTimeout(() => setLimitFlash(false), 450);
+        return () => clearTimeout(t);
+      }, [limitFlash]);
       const [shapeId, setShapeId] = React.useState(() => {
         const s = readConfig().nebulaShape;
         return typeof s === 'string' && GALAXY_SHAPES.some((x) => x.id === s) ? s : 'barred-sbb';
@@ -3313,7 +3374,7 @@ window.__ModuleLoader__.load({
         // clamped toolbar value already equals it — skipping the write would
         // leave that stale value uncleaned forever.
         writeConfig(Object.assign(cfg, { nebulaPoints: v }));
-        if (v === limit) return;
+        if (v === limit) { setLimitFlash(true); return; } // already loaded: just acknowledge
         setLimit(v);
         if (sel.length !== 0) loadCollection(sel, v);
       };
@@ -3467,36 +3528,24 @@ window.__ModuleLoader__.load({
       },
         h(QdrantIcon, { size: 14, color: BRAND }),
         // Single-select collection picker: a native <select>, matching the
-        // shape / distance / embedding-protocol dropdowns elsewhere in this
-        // file. The hand-drawn panel existed only to host checkboxes for
-        // multi-select; native gives keyboard, Escape, screen readers and an
-        // arrow that a long collection name can't clip, for free.
-        h('div', { style: { position: 'relative', display: 'inline-flex', alignItems: 'center' } },
-          h('select', {
-            style: Object.assign({}, inputStyle, {
-              width: 'auto', maxWidth: 260, padding: '5px 26px 5px 8px', fontSize: 12,
-              appearance: 'none', WebkitAppearance: 'none', cursor: 'pointer',
-              textOverflow: 'ellipsis',
-            }),
-            value: sel[0] || '',
-            title: sel[0] || '',
-            onChange: (e) => {
-              const n = e.target.value;
-              if (!n || n === (sel[0] || '')) return; // same pick: no reload
-              const next = [n];
-              setSel(next);
-              writeConfig(Object.assign(readConfig(), { nebulaCollections: next }));
-              loadCollection(next);
-            },
+        // galaxy-shape dropdown in this toolbar (both render through
+        // InlineSelect) and the shape / distance / embedding-protocol
+        // dropdowns elsewhere. The hand-drawn panel existed only to host
+        // checkboxes for multi-select; native gives keyboard, Escape, screen
+        // readers and an arrow that a long collection name can't clip.
+        h(InlineSelect, {
+          value: sel[0] || '',
+          title: sel[0] || '',
+          onChange: (n) => {
+            if (!n || n === (sel[0] || '')) return; // same pick: no reload
+            const next = [n];
+            setSel(next);
+            writeConfig(Object.assign(readConfig(), { nebulaCollections: next }));
+            loadCollection(next);
           },
-            sel.length === 0 ? h('option', { value: '' }, t('nebulaPick')) : null,
-            (collections || []).map((n) => h('option', { key: n, value: n }, n))),
-          h('span', {
-            style: {
-              position: 'absolute', right: 9, fontSize: 10, lineHeight: 1,
-              pointerEvents: 'none', color: 'var(--dsw-alias-label-tertiary)',
-            },
-          }, '▾')),
+        },
+          sel.length === 0 ? h('option', { value: '' }, t('nebulaPick')) : null,
+          (collections || []).map((n) => h('option', { key: n, value: n }, n))),
         h('button', {
           className: 'dshq-btn',
           style: Object.assign({}, buttonStyle, { padding: '5px 10px' }, sel.length === 0 ? { opacity: 0.5, cursor: 'default' } : null),
@@ -3508,7 +3557,8 @@ window.__ModuleLoader__.load({
         h('label', { style: { display: 'flex', alignItems: 'center', gap: 4 } },
           h('span', { style: { fontSize: 11, color: 'var(--dsw-alias-label-tertiary)' } }, t('nebulaLimitLabel')),
           h('input', {
-            style: Object.assign({}, inputStyle, { width: 72, padding: '4px 6px', fontSize: 12 }),
+            className: 'dshq-field',
+            style: Object.assign({}, inputStyle, { width: 72, padding: '4px 6px', fontSize: 12 }, limitFlash ? { background: 'var(--dsw-alias-interactive-bg-active)' } : null),
             value: limitText, spellCheck: false,
             title: t('nebulaLimitLabel'),
             onChange: (e) => setLimitText(e.target.value),
@@ -3517,12 +3567,11 @@ window.__ModuleLoader__.load({
           })),
         h('label', { style: { display: 'flex', alignItems: 'center', gap: 4 } },
           h('span', { style: { fontSize: 11, color: 'var(--dsw-alias-label-tertiary)' } }, t('nebulaShapeLabel')),
-          h('select', {
-            style: Object.assign({}, inputStyle, { width: 170, padding: '4px 6px', fontSize: 12 }),
+          h(InlineSelect, {
+            style: { maxWidth: 220 },
             value: shapeId,
             title: t('nebulaShapeLabel'),
-            onChange: (e) => {
-              const v = e.target.value;
+            onChange: (v) => {
               setShapeId(v);
               writeConfig(Object.assign(readConfig(), { nebulaShape: v }));
               if (sel.length > 0) loadCollection(sel); // re-render with the chosen shape
@@ -3531,6 +3580,7 @@ window.__ModuleLoader__.load({
             GALAXY_SHAPES.map((s) => h('option', { key: s.id, value: s.id }, s.zh)))),
         h('span', { style: { flex: 1 } }),
         h('input', {
+          className: 'dshq-field',
           style: Object.assign({}, inputStyle, { width: 240, padding: '5px 8px', fontSize: 12 }),
           value: query, placeholder: t('searchPlaceholder'), spellCheck: false,
           onChange: (e) => setQuery(e.target.value),
@@ -3718,9 +3768,31 @@ window.__ModuleLoader__.load({
         // so inject one tiny stylesheet for all plugin buttons.
         ctx.effect(() => {
           const st = document.createElement('style');
-          st.textContent = '.dshq-btn{transition:transform .06s ease,opacity .12s ease,filter .12s ease}'
-            + '.dshq-btn:hover{filter:brightness(1.08)}'
-            + '.dshq-btn:active{transform:scale(.95);opacity:.65}';
+          // One interaction language for every control, borrowed from the
+          // host's own modules: hover = background tint, press = deeper tint,
+          // keyboard focus = inset ring, input focus = accent border. No
+          // scale/brightness pops — the "bounce" read as a different design
+          // language from the input effects sitting next to it.
+          // Base paint (background/border) lives HERE, not in the shared
+          // inline style objects: inline styles beat any stylesheet rule, so
+          // buttonStyle/inputStyle intentionally omit those two properties.
+          // Overrides that need a different look (brand-red primary buttons,
+          // error borders) still set them inline — inline wins, by design.
+          st.textContent = '.dshq-btn{transition:background .12s ease;border:1px solid var(--dsw-alias-border-l3);background:var(--dsw-alias-bg-layer-1)}'
+            + '@media (hover:hover){.dshq-btn:hover{background:var(--dsw-alias-interactive-bg-hover)}}'
+            + '.dshq-btn:active{background:var(--dsw-alias-interactive-bg-active)}'
+            // Keyboard focus ring: same inset-outline language the host uses
+            // (token-driven so it follows theme changes; offset -2px hugs the
+            // rounded corners instead of spilling outside them).
+            + '.dshq-btn:focus-visible{outline:var(--dsw-focus-ring-width,1px) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:-2px}'
+            // Inputs & selects: hover lifts the border one step, focus turns
+            // it accent — restores the focus feedback that inline
+            // `outline:'none'` on inputStyle had killed.
+            + '.dshq-field{transition:border-color .12s ease,background .12s ease;border:1px solid var(--dsw-alias-border-l3)}'
+            + '@media (hover:hover){.dshq-field:hover{border-color:var(--dsw-alias-label-caption)}}'
+            + '.dshq-field:focus{outline:none;border-color:var(--dsw-alias-state-business-primary)}'
+            // Text-ish links (real anchors, fake links, the close ×): gentle dim.
+            + '.dshq-link{transition:opacity .12s ease}.dshq-link:hover{opacity:.72}.dshq-link:active{opacity:.5}';
           document.head.appendChild(st);
           return () => st.remove();
         }, 'qdrant: button feedback css');
@@ -3745,6 +3817,14 @@ window.__ModuleLoader__.load({
           name: 'settings.section', id: 'qdrant', order: 90,
           label: () => ctx.locale.bind(NS)('settingsTitle'), locale: NS,
         }, QdrantSettings)), 'qdrant: settings section');
+        // Settings nav icon: the seat is keyed by section id, owner passes
+        // {size, active}. No color override — QdrantIcon defaults to
+        // currentColor, so it follows the nav's own active/inactive tint
+        // exactly like the host's built-in glyphs.
+        ctx.effect(() => ctx.slots.inject('settings.section.icon', () => ctx.slots.register(
+          { name: 'settings.section.icon', id: 'qdrant' },
+          (iconProps) => h(QdrantIcon, { size: iconProps?.size ?? 16 }),
+        )), 'qdrant: settings section icon');
         ctx.effect(() => ctx.slots.inject('conversation.view', () => ctx.slots.register(
           { name: 'conversation.view', id: VIEW_ID, order: 20, label: () => ctx.locale.bind(NS)('nebulaTab'), locale: NS },
           (viewProps) => h(NebulaBoundary, null, h(NebulaView, viewProps)),

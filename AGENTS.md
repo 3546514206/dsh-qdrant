@@ -65,7 +65,7 @@ dsh-qdrant/
 - 模块加载：`window.__ModuleLoader__.load({ id: '@setsunayang/dsh-qdrant', factory(require) {...} })`；React 从模块表 `require('react')`，UI 全部用 `React.createElement`（别名 `h`），**无 JSX、无构建步骤、零依赖**。factory 顶部有 build 标记 console.log，「加载中」文案也带 build 号——浏览器端代码版本靠 UI 上的版本号分辨（用户打不开 devtools）。
 - 常量：`NS='qdrant'`（locale namespace）、`TAB_ID='dsh-qdrant'`、`KIND='qdrant'`、`STORE_KEY='dsh-qdrant.connection'`、`BRAND='#DC244C'`。
 - 配置对象（localStorage key `dsh-qdrant.connection`）字段：`baseUrl` / `token`（Qdrant）+ `embUrl` / `embModel` / `embKey` / `embProto`（Embedding，协议取值 `openai` | `ollama` | `ollama-legacy`）+ `nebulaMaxPoints`（设置页点数配额）/ `nebulaPoints`（工具栏本次加载数）/ `nebulaCollections`（选中的集合名，**恒为长度 ≤1 的数组**——字段名与形态保留是为了兼容老数据和多集合时代的下游签名，单选后语义是「最多一个名字」，不要据此认为支持多选）/ `nebulaShape`（星系形状 id）/ `nebulaSpin`（星系自转速度，0–4，默认 1，0 = 不转）。`readConfig`/`writeConfig` 整体读写 localStorage；**`readConfig` 是白名单式的——任何被写入的 key 都必须同时在 `readConfig` 的 empty 与 parsed 分支里放行，否则该字段会被静默丢弃**（历史上 `nebulaShape`/`nebulaCollections` 就是这么丢的，形状下拉从未生效）。`writeConfig` 派发 `CustomEvent(STORE_KEY)`，`QdrantBody` 与 `NebulaView` 监听即时刷新。设置页三区块各自 `writeConfig(Object.assign(readConfig(), { 本区块字段 }))`，避免覆盖其他区块。
-- `apply(ctx)` 里每个注册都包在 `ctx.effect(fn, '描述')` 中，共 7 个：
+- `apply(ctx)` 里每个注册都包在 `ctx.effect(fn, '描述')` 中，共 8 个：
   1. `ctx.locale.register(NS, {zh, en})`
   2. 注入按钮按压反馈样式（`.dshq-btn` 单条 `<style>`，卸载时移除）——inline style 表达不了 `:hover/:active`
   3. `ctx.sidebarRightTabs.register({id: TAB_ID, kind: KIND, title, guide:[{id:'open', order:80, title, description, icon}]})`——`icon` 是组件，Guide 卡片用品牌红
@@ -73,6 +73,8 @@ dsh-qdrant/
   5. `ctx.slots.inject('sidebar.right.pane.tab.title', {name, key: TAB_ID, locale: NS}, QdrantTitle)`——tab 芯片图标+文字（`useTabInfo()` 取 `tab.title`）
   6. `ctx.slots.inject('settings.section', {name, id:'qdrant', order:90, label, locale: NS}, QdrantSettings)`
   7. `ctx.slots.inject('conversation.view', () => ctx.slots.register({name:'conversation.view', id:VIEW_ID, order:20, label, locale:NS}, (viewProps)=>h(NebulaBoundary,null,h(NebulaView,viewProps))))`——**order 20 让「星云」排在对话(0)/轨迹(10)之后**；外层必须包错误边界（`NebulaBoundary`），否则组件异常整页白屏
+  8. `ctx.slots.inject('settings.section.icon', () => ctx.slots.register({name:'settings.section.icon', id:'qdrant'}, (p)=>h(QdrantIcon,{size:p?.size??16})))`——设置侧栏导航图标（v0.4.6 起）；座位按 section id 匹配，不传 color，跟随导航文字色
+- **交互反馈的分层规则（B36，2026-12-03）**：inline style 优先级高于一切 CSS 选择器（含 `:hover/:active`），所以基础 paint（按钮/输入框的 background、border）只写在 `<style>` 的 `.dshq-btn`/`.dshq-field` 类规则里，buttonStyle/inputStyle **不得**再写这两个属性；需要特殊外观的覆盖（品牌红主按钮、删除确认红边、limitFlash 背景）才写 inline。想让伪类改变的属性，绝不能出现在 inline 里。
 - `inject: ['slots', 'locale', 'sidebarRight', 'sidebarRightTabs']`；`package.json` 的 `dsh.client.inject` 需含 `@deepseek-ai/dsh-client-locale`、`@deepseek-ai/dsh-client-ui-sidebar-right`、`@deepseek-ai/dsh-client-ui-settings`、`@deepseek-ai/dsh-client-ui-conversation`（激活排序用，不 import 为模块）。
 - Qdrant REST 封装：统一入口 `apiRequest(method, config, path, payload)`（10 秒 Promise.race 超时，见下），`apiGet` / `apiPost` / `apiPut` / `apiDelete` 都是薄封装；自动带 `api-key` header，错误拼 HTTP 状态 + Qdrant `status.error`。
 - 已用端点：`GET /collections`、`GET /collections/{name}`、`POST /collections/{name}/points/scroll`（limit 10）、`POST /collections/{name}/points/search`（向量搜索）、`PUT /collections/{name}`（建集合）、`DELETE /collections/{name}`（删集合）。
