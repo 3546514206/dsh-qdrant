@@ -8,7 +8,7 @@
 
 星云会话视图——5 万个记忆点渲染成一个自转的棒旋星系：
 
-![星云会话视图：多集合渲染成自转的棒旋星系](docs/nebula-demo.gif)
+![星云会话视图：集合的点渲染成自转的棒旋星系](docs/nebula-demo.gif)
 
 ## 功能
 
@@ -24,7 +24,7 @@
 - **payload 过滤**：`字段=值`，多条件 `&&` 连接，值自动识别数字/布尔/字符串
 - **向量搜索**：文字 → Embedding 服务 → Qdrant `points/search`，Top-10（相似度 + payload）
 - **集合管理**：新建集合（名称/维度/距离度量）、删除集合（二次确认）
-- **星云会话视图**：会话页签把集合的点渲染成可交互的 3D 星系——多集合合并、
+- **星云会话视图**：会话页签把集合的点渲染成可交互的 3D 星系——单选一个集合、
   30 种星系形状、差速自转、流式加载（只取点 id，不传向量）、恒星光谱配色、
   点选看 payload 气泡、语义搜索命中发光（详见 docs/DETAIL.md）
 
@@ -82,11 +82,16 @@ dsh-qdrant/
 └── docs/
     ├── DETAIL.md                    # 插件详情页说明
     ├── DEPLOY.md                    # Qdrant 服务部署教程（手动 / AI 提示词）
+    ├── PUBLISH.md                   # 发布到 npm 与插件市场的流程
     ├── nebula-demo.gif              # README 效果预览动图
     ├── galaxy-shapes.json           # 30 种星系形态元数据
     └── galaxy-samplers-selftest.txt # 采样器自测输出留档
 ```
 
+## 维护
+
+发布新版本（核对、认证、`npm publish`、打 tag、市场索引）见 [docs/PUBLISH.md](docs/PUBLISH.md)。已修复 bug 的台账在 [BUGLIST.md](BUGLIST.md)。
+
 ## License
 
-私有项目（package.json 标记 private），未附开源许可证。
+[MIT](LICENSE) © 2026 setsunayang

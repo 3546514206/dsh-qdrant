@@ -1,7 +1,7 @@
 window.__ModuleLoader__.load({
   id: '@setsunayang/dsh-qdrant',
   factory(require) {
-    console.log('[dsh-qdrant] client build 20261201-46 (cross-session load count)');
+    console.log('[dsh-qdrant] client build 20261203-50 (single-collection picker)');
     const React = require('react');
     const h = React.createElement;
 
@@ -54,7 +54,7 @@ window.__ModuleLoader__.load({
       storageNote: '连接信息仅保存在本机的 DSH 客户端存储中。注意：本机其他程序或同源页面代码理论上可读取该存储，请勿在共享或不受信任的环境使用。',
       collections: '集合',
       refresh: '刷新',
-      loading: '加载中…（build 20261201-46）',
+      loading: '加载中…（build 20261203-50）',
       empty: '服务器上还没有集合。',
       fetchFail: '加载失败',
       backToList: '返回集合列表',
@@ -179,7 +179,7 @@ window.__ModuleLoader__.load({
       storageNote: 'Connection info is stored locally in this DSH client only. Note: other local programs or same-origin page code can in theory read it — avoid shared or untrusted environments.',
       collections: 'Collections',
       refresh: 'Refresh',
-      loading: 'Loading… (build 20261201-46)',
+      loading: 'Loading… (build 20261203-50)',
       empty: 'No collections on this server yet.',
       fetchFail: 'Failed to load',
       backToList: 'Back to collections',
@@ -222,7 +222,7 @@ window.__ModuleLoader__.load({
       nebulaTab: 'Nebula',
       nebulaTitle: 'Qdrant Nebula',
       nebulaLoad: 'Load',
-      nebulaPick: 'Select collections',
+      nebulaPick: 'Select collection',
       nebulaLoadingPoints: 'Fetching vectors…',
       nebulaComputing: 'Projecting…',
       nebulaEmpty: 'This collection has no points.',
@@ -295,9 +295,11 @@ window.__ModuleLoader__.load({
           // sky still shows last session's stars". The toolbar count and the
           // nebula now share one lifecycle.
           nebulaPoints: clampLoadPoints(parsed.nebulaPoints),
-          // Multi-collection selection, galaxy shape and spin must survive a
-          // reload: readConfig used to drop them, so the shape picker and the
-          // remembered collection list silently fell back to defaults.
+          // Chosen collection, galaxy shape and spin must survive a reload:
+          // readConfig used to drop them, so the shape picker and the
+          // remembered collection silently fell back to defaults. The field
+          // stays an array for backward compatibility, but holds at most one
+          // name now that the picker is single-select.
           nebulaCollections: Array.isArray(parsed.nebulaCollections)
             ? Array.from(new Set(parsed.nebulaCollections.filter((x) => typeof x === 'string' && x.trim() !== '')))
             : [],
@@ -2922,17 +2924,12 @@ window.__ModuleLoader__.load({
     function NebulaView({ t }) {
       const [config, setConfig] = React.useState(readConfig);
       const [collections, setCollections] = React.useState(null);
-      const [sel, setSel] = React.useState(() => (Array.isArray(nebulaCache.name) ? nebulaCache.name : (nebulaCache.name ? [nebulaCache.name] : [])));
-      const [pickerOpen, setPickerOpen] = React.useState(false);
-      const pickerRef = React.useRef(null);
-      React.useEffect(() => {
-        if (!pickerOpen) return;
-        const onDoc = (e) => {
-          if (pickerRef.current && !pickerRef.current.contains(e.target)) setPickerOpen(false);
-        };
-        document.addEventListener('pointerdown', onDoc);
-        return () => document.removeEventListener('pointerdown', onDoc);
-      }, [pickerOpen]);
+      // Single-select: the selection is always [] or [name]. A slice keeps this
+      // component from ever aliasing the module-level cache array.
+      const [sel, setSel] = React.useState(() => {
+        const c = Array.isArray(nebulaCache.name) ? nebulaCache.name : (nebulaCache.name ? [nebulaCache.name] : []);
+        return c.slice(0, 1);
+      });
       const [loadError, setLoadError] = React.useState(() => nebulaCache.error);
       const [phase, setPhase] = React.useState(() => nebulaCache.phase); // idle | loading | computing | ready
       const [progress, setProgress] = React.useState(() => nebulaCache.progress);
@@ -3200,12 +3197,11 @@ window.__ModuleLoader__.load({
               uPhase('idle');
             }
           };
-          // Multi-collection: fetch each selected collection sequentially,
-          // appending into one shared points array. collOf tracks each point's
-          // origin. The total point budget is split proportionally to each
-          // collection's actual size (fetch the counts first), so a bigger
-          // collection contributes more stars; falls back to an even split
-          // if the counts can't be read.
+          // Fetch each collection in `names` sequentially, appending into one
+          // shared points array; collOf tracks each point's origin. Since the
+          // picker went single-select, `names` holds at most one entry and the
+          // budget split below collapses to "the whole quota", but the loop is
+          // kept generic so a future multi-source view can reuse it.
           const points = [];
           let truncated = false;
           const collOf = [];
@@ -3339,10 +3335,10 @@ window.__ModuleLoader__.load({
       React.useEffect(() => {
         if (collections === null || collections.length === 0) return;
         if (sel.length !== 0) {
-          // Drop selections that vanished server-side.
+          // Single-select: keep at most the first selection that still exists.
           const kept = sel.filter((n) => collections.includes(n));
-          if (kept.length !== sel.length) {
-            const next = kept.length ? kept : [collections[0]];
+          if (kept.length !== sel.length || kept.length > 1) {
+            const next = [kept[0] || collections[0]];
             setSel(next);
             writeConfig(Object.assign(readConfig(), { nebulaCollections: next }));
             loadCollection(next);
@@ -3350,17 +3346,20 @@ window.__ModuleLoader__.load({
           return;
         }
         // Fresh mount with no selection: restore the cached session cloud if
-        // there is one (no reload); otherwise pick defaults and auto-load
+        // there is one (no reload); otherwise pick a default and auto-load
         // exactly once per DSH session.
         const cached = Array.isArray(nebulaCache.name) ? nebulaCache.name : [];
-        if (cached.length && cached.every((n) => collections.includes(n))) {
-          setSel(cached);
+        if (cached.length && collections.includes(cached[0])) {
+          setSel([cached[0]]);
           return;
         }
         const remembered = readConfig().nebulaCollections;
-        const base = Array.isArray(remembered) && remembered.length && remembered.every((n) => collections.includes(n))
-          ? remembered
-          : [collections[0]];
+        // Migration from the multi-select era: the stored value may still hold
+        // several names. Take the first one that still exists server-side — not
+        // simply the first one, which would jump to an unrelated collection
+        // when the remembered top pick had been deleted.
+        const first = Array.isArray(remembered) ? remembered.find((n) => collections.includes(n)) || null : null;
+        const base = [first || collections[0]];
         setSel(base);
         writeConfig(Object.assign(readConfig(), { nebulaCollections: base }));
         if (!nebulaCache.autoStarted) {
@@ -3376,7 +3375,8 @@ window.__ModuleLoader__.load({
         setSearching(true); uSearchError(null); uHits(null);
         try {
           const vector = await embedText(config, query);
-          // Search every selected collection and merge the hits.
+          // Search the selected collection (single-select; the loop stays
+          // generic in case a multi-source view comes back).
           const ids = new Set();
           for (const cn of sel) {
             const result = await apiPost(config, '/collections/' + encodeURIComponent(cn) + '/points/search',
@@ -3466,56 +3466,45 @@ window.__ModuleLoader__.load({
         },
       },
         h(QdrantIcon, { size: 14, color: BRAND }),
-        // Multi-select collection picker: a button showing the current
-        // selection opens a checkbox panel; each toggle reloads the cloud.
-        h('div', { style: { position: 'relative' }, ref: pickerRef },
-          h('button', {
-            style: Object.assign({}, inputStyle, { width: 'auto', maxWidth: 260, padding: '5px 8px', fontSize: 12, textAlign: 'left', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }),
-            title: sel.join(', '),
-            onClick: () => setPickerOpen(!pickerOpen),
-          }, sel.length === 0 ? t('nebulaPick') : sel.join(', ')),
-          pickerOpen ? h('div', {
-            style: {
-              position: 'absolute', top: 'calc(100% + 4px)', left: 0, zIndex: 20,
-              minWidth: 220, maxWidth: 320, maxHeight: 260, overflow: 'auto',
-              background: 'var(--dsw-alias-bg-layer-1)',
-              border: '1px solid var(--dsw-alias-border-l3)',
-              borderRadius: 'var(--dsw-radius-xl, 10px)',
-              boxShadow: '0 8px 24px rgba(0,0,0,0.35)', padding: '6px 4px',
+        // Single-select collection picker: a native <select>, matching the
+        // shape / distance / embedding-protocol dropdowns elsewhere in this
+        // file. The hand-drawn panel existed only to host checkboxes for
+        // multi-select; native gives keyboard, Escape, screen readers and an
+        // arrow that a long collection name can't clip, for free.
+        h('div', { style: { position: 'relative', display: 'inline-flex', alignItems: 'center' } },
+          h('select', {
+            style: Object.assign({}, inputStyle, {
+              width: 'auto', maxWidth: 260, padding: '5px 26px 5px 8px', fontSize: 12,
+              appearance: 'none', WebkitAppearance: 'none', cursor: 'pointer',
+              textOverflow: 'ellipsis',
+            }),
+            value: sel[0] || '',
+            title: sel[0] || '',
+            onChange: (e) => {
+              const n = e.target.value;
+              if (!n || n === (sel[0] || '')) return; // same pick: no reload
+              const next = [n];
+              setSel(next);
+              writeConfig(Object.assign(readConfig(), { nebulaCollections: next }));
+              loadCollection(next);
             },
           },
-            (collections || []).map((n) => {
-              const on = sel.includes(n);
-              return h('div', {
-                key: n,
-                style: {
-                  display: 'flex', alignItems: 'center', gap: 8, padding: '5px 10px',
-                  cursor: 'pointer', fontSize: 12, color: 'var(--dsw-alias-label-primary)',
-                  whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
-                  background: on ? 'var(--dsw-alias-interactive-bg-hover)' : 'transparent',
-                },
-                onClick: () => {
-                  const next = on ? sel.filter((x) => x !== n) : sel.concat(n);
-                  setSel(next);
-                  writeConfig(Object.assign(readConfig(), { nebulaCollections: next }));
-                  if (next.length !== 0) loadCollection(next);
-                },
-              },
-                // Drawn box, not a real <input type=checkbox>: a checkbox inside
-                // a <label> double-forwards the click (label → input → bubbles
-                // back), which toggles twice and looks like it never checks.
-                h('span', {
-                  style: {
-                    width: 14, height: 14, flexShrink: 0, borderRadius: 3,
-                    border: on ? 'none' : '1px solid var(--dsw-alias-border-l3)',
-                    background: on ? BRAND : 'transparent',
-                    display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
-                    color: '#fff', fontSize: 11, lineHeight: 1,
-                  },
-                }, on ? '✓' : null),
-                h('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis' } }, n));
-            })) : null),
-        h('button', { className: 'dshq-btn', style: Object.assign({}, buttonStyle, { padding: '5px 10px' }), onClick: () => loadCollection(sel) }, t('nebulaLoad')),
+            sel.length === 0 ? h('option', { value: '' }, t('nebulaPick')) : null,
+            (collections || []).map((n) => h('option', { key: n, value: n }, n))),
+          h('span', {
+            style: {
+              position: 'absolute', right: 9, fontSize: 10, lineHeight: 1,
+              pointerEvents: 'none', color: 'var(--dsw-alias-label-tertiary)',
+            },
+          }, '▾')),
+        h('button', {
+          className: 'dshq-btn',
+          style: Object.assign({}, buttonStyle, { padding: '5px 10px' }, sel.length === 0 ? { opacity: 0.5, cursor: 'default' } : null),
+          // No selection: loadCollection would return silently, so show it as
+          // unavailable instead of letting the click do nothing.
+          disabled: sel.length === 0,
+          onClick: () => loadCollection(sel),
+        }, t('nebulaLoad')),
         h('label', { style: { display: 'flex', alignItems: 'center', gap: 4 } },
           h('span', { style: { fontSize: 11, color: 'var(--dsw-alias-label-tertiary)' } }, t('nebulaLimitLabel')),
           h('input', {

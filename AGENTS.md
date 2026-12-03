@@ -18,7 +18,7 @@
 - ✅ 向量查看：「显示向量」开关，scroll 带 `with_vector`（超长截断显示维度）
 - ✅ payload 过滤：`字段=值` 格式，多条件 `&&` 连接，值自动识别数字/布尔/字符串；对样例与搜索同时生效
 - ✅ 向量搜索：文字 → Embedding 服务 → Qdrant `points/search`，Top-10（id + 相似度 + payload）；未配置 Embedding 服务时显示提示而非报错
-- ✅ 星云会话视图（`conversation.view` slot，id `qdrant-nebula`，order 20 → 排在对话/轨迹之后）：多集合合并渲染（预算按各集合实际点数比例分配，总数恰好落在配额内）、30 种星系形状可切换（默认经典棒旋）、星系绕中心轴差速自转（核快缘慢，速度可在设置页调）、流式加载（第一帧即最终形状，不变形）、恒星光谱配色 + 填充星芒画法、拖拽旋转/滚轮缩放/悬停高亮/点选浮动气泡（payload 段落化、时间格式化、可拖可缩）、语义搜索命中发光、浅色主题自动调柔、四周渐变过渡带、会话内持久（切页签不丢、进度不中断、数据与搜索结果都跟着走桥）
+- ✅ 星云会话视图（`conversation.view` slot，id `qdrant-nebula`，order 20 → 排在对话/轨迹之后）：工具栏下拉**单选一个集合**（v0.4.5 起；此前是多选合并，见 BUGLIST B34/B35）、30 种星系形状可切换（默认经典棒旋）、星系绕中心轴差速自转（核快缘慢，速度可在设置页调）、流式加载（第一帧即最终形状，不变形）、恒星光谱配色 + 填充星芒画法、拖拽旋转/滚轮缩放/悬停高亮/点选浮动气泡（payload 段落化、时间格式化、可拖可缩）、语义搜索命中发光、浅色主题自动调柔、四周渐变过渡带、会话内持久（切页签不丢、进度不中断、数据与搜索结果都跟着走桥）
 - ✅ 星云只拉点 id（`with_vector: false`）：星星坐标来自星系形状采样器，向量不参与渲染，也不传输
 - ✅ 星云点数双字段：设置页「点数配额」（`nebulaMaxPoints`）与工具栏「本次加载数」（`nebulaPoints`），实际加载量 = 两者取小。**语义（build 20261129-31 定稿）**：两个字段都落盘、都跨会话保存——星云缓存本来就是模块级的（页面不刷新就活着），「本次加载数每会话归零」会造成「计数归零但天空还是上次星星」的错位（用户拍板改成跨会话）。首次使用默认 0（空星云），加载后由 `commitLimit` 写回 config；配 0 时清掉 nebulaCache.data（下一个挂载不复活旧云）。设置页保存只会把超配额的本次加载数**向下夹**，不会重置成 0；注意配额下调时只夹显示值不写盘，配额回升会恢复存储的旧值（下次 commitLimit 才落盘清洗，commitLimit 的写盘在等值早退之前，保证残留一定会被洗掉）
 - ✅ 渲染健壮性（build 20261129-26）：星点越过相机平面时投影 depth 夹取 ≥0.05，`g.arc` 的 IndexSizeError 整类绝迹（实证：spiral-sa 核球大，采样点能甩到 DIST=3.2 之外）
@@ -64,7 +64,7 @@ dsh-qdrant/
 
 - 模块加载：`window.__ModuleLoader__.load({ id: '@setsunayang/dsh-qdrant', factory(require) {...} })`；React 从模块表 `require('react')`，UI 全部用 `React.createElement`（别名 `h`），**无 JSX、无构建步骤、零依赖**。factory 顶部有 build 标记 console.log，「加载中」文案也带 build 号——浏览器端代码版本靠 UI 上的版本号分辨（用户打不开 devtools）。
 - 常量：`NS='qdrant'`（locale namespace）、`TAB_ID='dsh-qdrant'`、`KIND='qdrant'`、`STORE_KEY='dsh-qdrant.connection'`、`BRAND='#DC244C'`。
-- 配置对象（localStorage key `dsh-qdrant.connection`）字段：`baseUrl` / `token`（Qdrant）+ `embUrl` / `embModel` / `embKey` / `embProto`（Embedding，协议取值 `openai` | `ollama` | `ollama-legacy`）+ `nebulaMaxPoints`（设置页点数配额）/ `nebulaPoints`（工具栏本次加载数）/ `nebulaCollections`（勾选的集合名数组）/ `nebulaShape`（星系形状 id）/ `nebulaSpin`（星系自转速度，0–4，默认 1，0 = 不转）。`readConfig`/`writeConfig` 整体读写 localStorage；**`readConfig` 是白名单式的——任何被写入的 key 都必须同时在 `readConfig` 的 empty 与 parsed 分支里放行，否则该字段会被静默丢弃**（历史上 `nebulaShape`/`nebulaCollections` 就是这么丢的，形状下拉从未生效）。`writeConfig` 派发 `CustomEvent(STORE_KEY)`，`QdrantBody` 与 `NebulaView` 监听即时刷新。设置页三区块各自 `writeConfig(Object.assign(readConfig(), { 本区块字段 }))`，避免覆盖其他区块。
+- 配置对象（localStorage key `dsh-qdrant.connection`）字段：`baseUrl` / `token`（Qdrant）+ `embUrl` / `embModel` / `embKey` / `embProto`（Embedding，协议取值 `openai` | `ollama` | `ollama-legacy`）+ `nebulaMaxPoints`（设置页点数配额）/ `nebulaPoints`（工具栏本次加载数）/ `nebulaCollections`（选中的集合名，**恒为长度 ≤1 的数组**——字段名与形态保留是为了兼容老数据和多集合时代的下游签名，单选后语义是「最多一个名字」，不要据此认为支持多选）/ `nebulaShape`（星系形状 id）/ `nebulaSpin`（星系自转速度，0–4，默认 1，0 = 不转）。`readConfig`/`writeConfig` 整体读写 localStorage；**`readConfig` 是白名单式的——任何被写入的 key 都必须同时在 `readConfig` 的 empty 与 parsed 分支里放行，否则该字段会被静默丢弃**（历史上 `nebulaShape`/`nebulaCollections` 就是这么丢的，形状下拉从未生效）。`writeConfig` 派发 `CustomEvent(STORE_KEY)`，`QdrantBody` 与 `NebulaView` 监听即时刷新。设置页三区块各自 `writeConfig(Object.assign(readConfig(), { 本区块字段 }))`，避免覆盖其他区块。
 - `apply(ctx)` 里每个注册都包在 `ctx.effect(fn, '描述')` 中，共 7 个：
   1. `ctx.locale.register(NS, {zh, en})`
   2. 注入按钮按压反馈样式（`.dshq-btn` 单条 `<style>`，卸载时移除）——inline style 表达不了 `:hover/:active`
