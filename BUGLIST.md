@@ -235,3 +235,9 @@
 - **连带修复**：CopyBlock 复制失败静默（`clipboard.writeText().then(done, () => {})` 空失败回调）——失败回调改走 legacy textarea 路径。
 - **启示**：①「样式表 + 类名 + inline 基础值」三者混用时，凡是想让 CSS 伪类改变的属性，绝不能出现在 inline 里；②审查时「代码写对了」不等于「运行时生效」——CSS 级联这类静态审查容易漏，要用浏览器实测（或至少专项规范推演）验证视觉效果；③修复模式「基础值进类、覆盖值进 inline」天然分层：类=默认态+伪类态，inline=特例态，优先级顺序恰好等于语义顺序。
 - **复审补遗（同日）**：①集合行 rowStyle 常驻 inline background 把 `:active` 也压死（挂 dshq-btn 的注释宣称失效）——非悬停分支改 `undefined`，基础 paint 落到类，按压反馈生效；②legacy 复制路径不检查 `execCommand('copy')` 返回值（失败返回 false 不抛错，会假报「已复制」）——改为检查返回值再 done()。
+
+### B37 · link 依赖被 registry 快照顶掉，「代码被回退」假象（2026-12-04 修复）
+- **现象**：v0.4.6（build 20261203-57）重载后用户截图显示旧 UI——工具栏两个下拉样式不统一（InlineSelect 统一前的样子）、设置侧栏 Qdrant 图标退回齿轮；set_plugin 重载、重启 DSH 应用均无效。磁盘上代码、git 状态、list_plugins 挂载全部正常，极易误判为「代码被回退」或「web 缓存」。
+- **根因**：前一天做 npm 发布期间，profile 里的依赖被从 `link:`（指向工程目录）替换成**钉死版本的 registry 快照**——`~/.dsh/profiles/desktop/node_modules/@setsunayang/dsh-qdrant` 从软链接变成真实目录（0.4.5, build 20261203-50），profile package.json 从 `"link:..."` 变成 `"0.4.5"`。此后所有工作区改动都送不进渲染进程；重载/重启只旧快照反复上台。
+- **修复**：`plugin_manager remove_bundle '@setsunayang/dsh-qdrant'` → `install_bundle`（spec=工程目录），pnpm 输出确认 `+ @setsunayang/dsh-qdrant 0.4.6 <- ../../../Documents/GitHub/dsh-qdrant`，`ls -ld` 恢复软链。注意：管理器对「同名已安装」直接报 `already-installed` 拒绝 install_bundle，必须先 remove 再 install。
+- **启示**：①「代码没生效」类问题先验**部署链路**再验代码：`ls -ld` profile 里的包是不是软链、`grep '"@setsunayang/dsh-qdrant"' ~/.dsh/profiles/desktop/package.json` 是不是 `link:`，两步 10 秒定位；②npm 发布/安装类操作是 link 依赖的高危期，操作完顺手查一次；③重载+重启都无效时，答案几乎总是在磁盘部署层而不是浏览器缓存层。
