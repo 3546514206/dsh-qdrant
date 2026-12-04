@@ -154,6 +154,11 @@ npm error 404 Not Found - PUT https://registry.npmjs.org/@setsunayang%2fdsh-qdra
 
 注意这个报错里的 URL 是**官方源**——说明请求确实打到了该去的地方，源没问题，问题在凭证。反过来，如果 URL 里出现 `registry.npm.taobao.org` / `registry.npmmirror.com`，那才是走错了源。
 
+### 登录后仍可能要二次认证（2026-12-04 实证）
+
+`npm login` 显示 "Logged in" 之后，`npm publish` 仍可能中途再弹一次
+`Authenticate your account at: https://www.npmjs.com/auth/cli/…`（npm 正在收紧可绕过 2FA 的 token）。按回车在浏览器里完成这次认证，publish 才会真正走完，最后看到 `+ @setsunayang/dsh-qdrant@0.4.7` 才算成功。不要在 "Logged in" 后就以为万事大吉。
+
 ### 重新登录
 
 ```bash
