@@ -1,6 +1,6 @@
 {
   "name": "@setsunayang/dsh-qdrant",
-  "version": "0.4.6",
+  "version": "0.4.7",
   "type": "module",
   "description": "Qdrant visual client for DSH: right-sidebar entry, connection settings, and a 3D nebula session view",
   "license": "MIT",
@@ -8,16 +8,39 @@
     "type": "git",
     "url": "git+https://github.com/3546514206/dsh-qdrant.git"
   },
-  "keywords": ["dsh", "deepseek-harness", "plugin", "qdrant", "vector-db", "semantic-search", "nebula"],
+  "keywords": [
+    "dsh",
+    "deepseek-harness",
+    "plugin",
+    "qdrant",
+    "vector-db",
+    "semantic-search",
+    "nebula"
+  ],
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",
     "./locale/*.json": "./locale/*.json",
     "./icon": "./icon.svg"
   },
-  "files": ["index.js", "client.js", "cordis.patch.yml", "locale/en.json", "locale/zh.json", "docs/DETAIL.md", "docs/DEPLOY.md", "docs/galaxy-shapes.json", "docs/galaxy-samplers-selftest.txt", "galaxy-samplers.js", "test-galaxy-samplers.js", "icon.svg"],
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "locale/en.json",
+    "locale/zh.json",
+    "docs/DETAIL.md",
+    "docs/DEPLOY.md",
+    "docs/galaxy-shapes.json",
+    "docs/galaxy-samplers-selftest.txt",
+    "galaxy-samplers.js",
+    "test-galaxy-samplers.js",
+    "icon.svg"
+  ],
   "dsh": {
-    "bundle": { "patch": "./cordis.patch.yml" },
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
     "client": {
       "platform": "web",
       "immediately": true,

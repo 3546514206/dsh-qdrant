@@ -1,7 +1,7 @@
 window.__ModuleLoader__.load({
   id: '@setsunayang/dsh-qdrant',
   factory(require) {
-    console.log('[dsh-qdrant] client build 20261203-57 (review fixes)');
+    console.log('[dsh-qdrant] client build 20261204-60 (review fixes)');
     const React = require('react');
     const h = React.createElement;
 
@@ -54,7 +54,7 @@ window.__ModuleLoader__.load({
       storageNote: '连接信息仅保存在本机的 DSH 客户端存储中。注意：本机其他程序或同源页面代码理论上可读取该存储，请勿在共享或不受信任的环境使用。',
       collections: '集合',
       refresh: '刷新',
-      loading: '加载中…（build 20261203-57）',
+      loading: '加载中…（build 20261204-60）',
       empty: '服务器上还没有集合。',
       fetchFail: '加载失败',
       backToList: '返回集合列表',
@@ -81,6 +81,8 @@ window.__ModuleLoader__.load({
       searchGo: '搜索',
       searching: '搜索中…',
       noResults: '没有匹配结果。',
+      fillFail: '命中点带回失败：',
+      skyEmpty: '星云还没有加载数据，先在工具栏加载集合，再进行搜索。',
       searchNeedsEmb: '向量搜索需要先在设置页配置 Embedding 服务（Base URL + 模型名）。',
       filterLabel: 'payload 过滤（格式：字段=值，多个条件用 && 连接，留空不过滤）',
       showVectors: '显示向量',
@@ -179,7 +181,7 @@ window.__ModuleLoader__.load({
       storageNote: 'Connection info is stored locally in this DSH client only. Note: other local programs or same-origin page code can in theory read it — avoid shared or untrusted environments.',
       collections: 'Collections',
       refresh: 'Refresh',
-      loading: 'Loading… (build 20261203-57)',
+      loading: 'Loading… (build 20261204-60)',
       empty: 'No collections on this server yet.',
       fetchFail: 'Failed to load',
       backToList: 'Back to collections',
@@ -206,6 +208,8 @@ window.__ModuleLoader__.load({
       searchGo: 'Search',
       searching: 'Searching…',
       noResults: 'No matching results.',
+      fillFail: 'Failed to bring hit points on-sky: ',
+      skyEmpty: 'The nebula has no loaded points — load a collection from the toolbar first.',
       searchNeedsEmb: 'Vector search needs an embedding service configured in Settings (Base URL + model name).',
       filterLabel: 'Payload filter (key=value, join multiple with &&, empty = no filter)',
       showVectors: 'Show vectors',
@@ -677,6 +681,13 @@ window.__ModuleLoader__.load({
     // load started on an earlier mount keeps updating the visible view.
     let nebulaNotify = null;
     let nebulaLoadSeq = 0;
+    // Hit-union fill handle (openspec nebula-search-hit-union): the active
+    // load session publishes its fillFromSearch here. Module-level on purpose
+    // (BUGLIST B06 family): a component ref dies with its instance, and a
+    // remount after a tab switch would silently lose the fill path. A stale
+    // handle from an old session is inert — its cancelled() guard returns
+    // null before anything is touched.
+    let nebulaFillSession = null;
     // Realistic star colors: an interpolated spectral ramp (K orange → O
     // blue) sampled per star. The semantic cluster biases the temperature,
     // per-star jitter spreads it, and a small fraction of red / blue giants
@@ -3078,6 +3089,10 @@ window.__ModuleLoader__.load({
         // after a remount (a fresh ref would reset to 0).
         const seq = ++nebulaLoadSeq;
         const cancelled = () => nebulaLoadSeq !== seq;
+        // Kill any previous session's fill handle up front: a load that fails
+        // or early-returns must not leave a live handle publishing points for
+        // a collection the sky no longer shows (review rev2-regress M2).
+        nebulaFillSession = null;
         // Every render-result goes through the session cache too, so the
         // cloud survives switching tabs while loading.
         // The cloud is published to the MOUNTED instance, not to the instance
@@ -3296,6 +3311,132 @@ window.__ModuleLoader__.load({
             }
           } catch { budgets = null; }
           if (!budgets) budgets = names.map(() => Math.max(1, Math.floor(limit / names.length)));
+          // Hit-union fill (openspec nebula-search-hit-union): runSearch calls
+          // this after the server-side search returns. Unloaded hit points are
+          // retrieved by id, unhit loaded points are evicted from the tail
+          // (same count → sky size never grows past the load limit), new
+          // stars sample positions from THIS galaxy session (same shape/rand)
+          // and join via the cheap clustering path. Extends the session:
+          // superseded by a newer load → abort silently. Atomic: nothing is
+          // mutated before the retrieval succeeds, and commit is the last
+          // step — a failure leaves the previous sky and glow untouched.
+          // hitIds: Set of String(id) for glow comparisons; rawHits: the
+          // matching ORIGINAL id values. Qdrant point ids are u64 | UUID
+          // (untagged): String()-ing a numeric id and sending it back fails
+          // to deserialize (BUGLIST B39), so retrieve requests must carry
+          // the raw values.
+          const fillFromSearch = async (hitIds, rawHits) => {
+            if (cancelled()) return null;
+            const cur = nebulaCache.data;
+            if (!cur || !cur.points || cur.points.length === 0 || !lastCoords) return null;
+            const have = new Set(cur.points.map((p) => String(p.id)));
+            // Cap the fill so the sky NEVER exceeds `limit`: evict exactly as
+            // many unhit points as we add, and never more than limit allows
+            // (review M1: an earlier version let kept + added grow past it).
+            let hitsOnSky = 0;
+            for (const p of cur.points) { if (hitIds.has(String(p.id))) hitsOnSky++; }
+            const wanted = Math.min(rawHits.length, limit - hitsOnSky);
+            if (wanted <= 0) return cur.points;
+            const missingRaw = [];
+            for (const raw of rawHits) { if (!have.has(String(raw))) missingRaw.push(raw); }
+            if (missingRaw.length === 0) return cur.points;
+            // Retrieve first (the only network step). Nothing below runs if
+            // it throws, so failure still degrades atomically; before commit
+            // only local buffers are touched, commit itself never throws.
+            const retrieved = await apiPost(config, '/collections/' + encodeURIComponent(names[0]) + '/points',
+              { ids: missingRaw, with_payload: true, with_vector: false });
+            // The user may have hit "load" while we awaited above: a late
+            // commit here would stomp the fresh streaming cloud (review M4).
+            if (cancelled()) return null;
+            const byId = {};
+            for (const p of (Array.isArray(retrieved) ? retrieved : [])) byId[String(p.id)] = p;
+            const gotAll = missingRaw.map((raw) => byId[String(raw)]).filter(Boolean);
+            // Eviction candidates: unhit points scanned from the tail, at
+            // most one per added point.
+            const isHit = (p) => hitIds.has(String(p.id));
+            const evict = new Set();
+            for (let i = cur.points.length - 1; i >= 0 && evict.size < Math.min(gotAll.length, wanted); i--) {
+              if (!isHit(cur.points[i])) evict.add(i);
+            }
+            if (evict.size === 0) return cur.points;
+            const got = gotAll.slice(0, evict.size);
+            const m = got.length;
+            const keptPoints = [], keptCollOf = [];
+            for (let i = 0; i < cur.points.length; i++) {
+              if (evict.has(i)) continue;
+              keptPoints.push(cur.points[i]);
+              keptCollOf.push(cur.collOf ? cur.collOf[i] : names[0]);
+            }
+            const keptN = keptPoints.length;
+            // keptN + m = cur.points.length <= limit (evict.size === m).
+            // Compact coords/labels for the kept prefix (removed indices leave
+            // holes; survivors shift left to close the gaps, order preserved).
+            let w = 0;
+            for (let i = 0; i < cur.points.length; i++) {
+              if (evict.has(i)) continue;
+              if (w !== i) {
+                gRaw[w * 3] = gRaw[i * 3];
+                gRaw[w * 3 + 1] = gRaw[i * 3 + 1];
+                gRaw[w * 3 + 2] = gRaw[i * 3 + 2];
+                clusterLabels[w] = clusterLabels[i];
+              }
+              w++;
+            }
+            clusterN = Math.min(clusterN, keptN);
+            rawN = keptN;
+            // Newcomers sample from the live session and cheap-join the
+            // nearest surviving centroid (same quality path as streaming).
+            const pos = sampler(shape.params, m, galaxyRand);
+            for (let r = 0; r < m; r++) {
+              gRaw[(rawN + r) * 3] = pos[r * 3];
+              gRaw[(rawN + r) * 3 + 1] = pos[r * 3 + 1];
+              gRaw[(rawN + r) * 3 + 2] = pos[r * 3 + 2];
+            }
+            rawN = keptN + m;
+            const k = kFor(rawN);
+            if (centroids && centK === k && newSince < Math.max(NEBULA_RECLUSTER_MIN, rawN >> 1)) {
+              for (let i = clusterN; i < rawN; i++) {
+                let best = 0, bestD = Infinity;
+                for (let c = 0; c < centK; c++) {
+                  const dx = gRaw[i * 3] - centroids[c * 3];
+                  const dy = gRaw[i * 3 + 1] - centroids[c * 3 + 1];
+                  const dz = gRaw[i * 3 + 2] - centroids[c * 3 + 2];
+                  const dd = dx * dx + dy * dy + dz * dz;
+                  if (dd < bestD) { bestD = dd; best = c; }
+                }
+                clusterLabels[i] = best;
+              }
+              clusterN = rawN;
+              newSince += m;
+            } else {
+              fullCluster(gRaw.subarray(0, rawN * 3), rawN);
+            }
+            const coords = gRaw.subarray(0, rawN * 3);
+            // Kept stars keep their exact previous color (their label is
+            // untouched); only newcomers get colored (review finding: a full
+            // re-tint made the whole sky flicker on every search).
+            let colors;
+            if (Array.isArray(cur.colors) && cur.colors.length >= keptN) {
+              colors = cur.colors.slice(0, keptN);
+              colors.length = rawN;
+              makeStarColors(clusterLabels, rawN, centK, colors, keptN);
+            } else {
+              colors = makeStarColors(clusterLabels, rawN, centK);
+            }
+            lastCoords = coords; lastColors = colors;
+            for (let r = 0; r < m; r++) keptCollOf.push(names[0]);
+            const out = { points: keptPoints.concat(got), truncated: cur.truncated, coords, colors, collOf: keptCollOf, shapeOf: cur.shapeOf };
+            if (cancelled()) return null;
+            commit(out);
+            // Keep the closure's arrays consistent with the committed sky.
+            points.length = 0;
+            for (const p of out.points) points.push(p);
+            collOf.length = 0;
+            for (const c of out.collOf) collOf.push(c);
+            uPhase('ready');
+            return out.points;
+          };
+          nebulaFillSession = fillFromSearch;
           for (let bi = 0; bi < names.length; bi++) {
             const cn = names[bi];
             const per = budgets[bi];
@@ -3439,17 +3580,53 @@ window.__ModuleLoader__.load({
           // Search the selected collection (single-select; the loop stays
           // generic in case a multi-source view comes back).
           const ids = new Set();
+          const rawHits = [];
           for (const cn of sel) {
             const result = await apiPost(config, '/collections/' + encodeURIComponent(cn) + '/points/search',
               { vector, limit: 20, with_payload: false });
-            for (const r of (result || [])) ids.add(String(r.id));
+            for (const r of (result || [])) {
+              const key = String(r.id);
+              if (!ids.has(key)) { ids.add(key); rawHits.push(r.id); }
+            }
           }
+          if (ids.size === 0) { uSearchError(t('noResults')); return; }
+          // Glow state before any fill (atomic degradation: restored verbatim
+          // if the fill below fails).
+          const pre = new Set();
+          if (data && data.points) data.points.forEach((p, i) => { if (ids.has(String(p.id))) pre.add(i); });
+          // Hit-union fill: bring unloaded hit points on-sky (evicting unhit
+          // tail points), then glow over the NEW point set. Falls back to the
+          // pre-fill intersection when no sky session is available.
+          let finalPoints = null;
+          const fill = nebulaFillSession;
+          // The fill may resolve after a new load has begun (the user hit
+          // "load" while we were retrieving): the new load owns glow state
+          // from then on, so any outcome of this search — success, null, or
+          // failure — must be dropped instead of painted onto the new sky
+          // (review rev2-edge minor).
+          const seqAtSearch = nebulaLoadSeq;
+          if (fill) {
+            try {
+              finalPoints = await fill(ids, rawHits);
+            } catch (e) {
+              if (nebulaLoadSeq !== seqAtSearch) return;
+              uHits(pre);
+              uSearchError(t('fillFail') + ((e && e.message) || String(e)));
+              return;
+            }
+            if (nebulaLoadSeq !== seqAtSearch) return;
+          }
+          const pts = finalPoints || (data && data.points) || [];
           const indexSet = new Set();
-          if (data && data.points) {
-            data.points.forEach((p, i) => { if (ids.has(String(p.id))) indexSet.add(i); });
+          pts.forEach((p, i) => { if (ids.has(String(p.id))) indexSet.add(i); });
+          if (indexSet.size === 0) {
+            uHits(null);
+            // The server DID return matches: an empty sky means nothing is
+            // loaded to glow or fill, not "no results" (review m3).
+            uSearchError(pts.length === 0 ? t('skyEmpty') : t('noResults'));
+            return;
           }
           uHits(indexSet);
-          if (indexSet.size === 0) uSearchError(t('noResults'));
         } catch (e) {
           uSearchError(e && e.message === 'NEED_EMB_CONFIG' ? t('searchNeedsEmb')
             : (e && e.message) || String(e));
