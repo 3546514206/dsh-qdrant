@@ -35,6 +35,7 @@
 2. **兼容性优先**。任何 API 用法必须先核对 app 内安装的真实源码（读法见下），不得凭记忆猜签名。
 3. 本工程是 bundle 源码目录，`dsh.bundle.patch` 只 insert 一条配置（`id: qdrant, name: '@setsunayang/dsh-qdrant'`），不 override 任何现有插件，不 shadow 任何 builtin UI。
 4. 连接信息（baseUrl/token、embedding 三元组）存客户端 localStorage（key `dsh-qdrant.connection`），**不写进工程文件、不写进插件包、不做任何持久化到仓库的动作**。
+5. **dsh-qdrant 与系统里的 `QDRANT_*` 环境变量（`QDRANT_BASE_URL` / `QDRANT_EMBEDDING_*` 等）没有任何关系**——那些变量属于其他工具的配置，插件一行都不读；插件配置的唯一来源是设置页存进 localStorage 的 `dsh-qdrant.connection`。**dsh-qdrant 与 qdrant skill 更是两个互相独立的项目**（一个是 DSH 插件工程，一个是独立的 skill，各自有自己的配置存储）。排查/调研本插件问题时，唯一有效凭据是设置页状态（用户截图、测试按钮结果），绝不拿环境变量或其他工具的配置来推断本插件的行为（2026-12-05 实证教训：把环境变量里的旧 embedding 地址当成插件配置检查，方向全错）。
 
 ## 三、工程结构
 
@@ -94,6 +95,16 @@ dsh-qdrant/
   - **聚类（增量，build 20261129-27）**：`kmeansAssign` 未动（只返回 labels，无质心）；`fullCluster` 跑全量后**从分区反推质心**存 `centroids`；每块判定 `!centroids || centK !== kFor(rawN) || newSince >= Math.max(NEBULA_RECLUSTER_MIN /*512*/, rawN >> 1)`，不满足走廉价路径（新星 `kFor` 就近认领质心，读 gRaw，O(k)/点）。`makeStarColors(labels, n, k, out, from)` 第 4 参复用输出数组（流式传 `colorsBuf`）、第 5 参只刷 `[from, n)`（廉价路径传 `colorFrom = clusterN`，旧色不动）。加载收尾若 `newSince > 0` 补一次全量，保证最终分区干净。
   - **绘制（精灵化，build 20261129-28）**：模块级精灵 kit（`nbBuildGlowMips` / `nbBuildSpikeMips`，≤24 色桶加权 k-means 调色板）在 setData 时懒建离屏精灵（含 mip 金字塔），每星每帧 2 次 drawImage + 2 次 setTransform（旋转角走 setTransform 精确值不量化，保「无规则星芒」）；`ensureCapacity` 复用全部帧缓冲，帧内零分配；帧率固定 `ANIM_MIN_MS = 1000/60`（自适应降帧已删）；draw 抛错 try/catch 兜底。改星芒/辉光公式时：kit 与 draw 里的公式必须同步改（kit 是「逐字节复现」draw 原公式的副本，两处不一致会画两种星星）。
   - **自转**：`SPIN_BINS=64 / SPIN_PERIOD=240 / SPIN_DIFF=0.05`，相位增量累加 + dt 钳制 0.25s；帧率固定 60fps（自适应降帧已随精灵化绘制删除）；draw() 抛错要 try/catch（否则画布静默冻结）。
+
+## 四之二、Host 半（index.js）：会话提炼远程服务
+
+- **形态**：零 import 的手写 cordis service（`export default class QdrantExtractService`）。DSH 的 loader 会直接实例化它——cordis-plugin-loader/src/config/entry.ts:233-236 → `ctx.registry.plugin(plugin, config)` → Fiber 的 `isConstructor` 分支 `new runtime.callback(ctx, config)`；**全仓 `instanceof Service` 命中 0 处**，不要求继承官方 `TypertRemoteService`。
+- **必须写 `static inject = ['llm', 'sessions']`**（B39 实证）：cordis 的 reflect get-trap **只对 inject 里声明过的名字返回服务**，否则抛 `cannot get property "llm" without inject`——真运行时对照实验验证过（无 inject 的 fiber 读 `ctx.llm`/`ctx.sessions` 全抛错，有 inject 则正常）。声明还让 fiber 等 LLM 运行时（`ctx.llm`，dsh-llm/src/index.ts:378）与会话存储（`ctx.sessions`，dsh-session/src/index.ts:1172）就位。
+- **远程方法的注册三件套**：原型上的 marker（`@deepseek-ai/dsh-typert-protocol/remote-methods` = 冻结的 `{version:1, methods:[{method, invocation:{kind:'direct'}}]}`）+ 实例上的 `this.typertRemote`（冻结的 `{service, serviceKey, namespace}`）+ `ctx.reflect.provide('qdrantExtract', this)`。网关靠这三样做 source 模式发现（dsh-api-gateway/src/index.ts:891-917）。
+- **客户端不能用 `ctx.remote.qdrantExtract`**：那是**构建期生成**的产物（官方插件 `import type {} from '<pkg>/remote'`），运行期安装的第三方插件拿不到；dsh-api-remotes 只硬编码 32 个官方命名空间（dsh-api-remotes/src/client/index.ts:199-208）。本插件走 **connection RPC**：`ctx.connection.rpc.call('/api', 'qdrantExtract/<method>', { args })`——channel '/api' + endpoint '<namespace>/<method>' + 具名 args 对象，照抄 dsh-api-gateway/src/client/index.ts:452-458。因此 **client.js 的 inject 数组必须有 `'connection'`，package.json 的 `dsh.client.inject` 必须有 `@deepseek-ai/dsh-client-connection`**（官方先例：dsh-client-ui-settings-general）。
+- **模型路由跟随当前会话**：`ctx.sessions.get(sessionId)`（dsh-session/src/index.ts:1455）→ `session.requestHeader()`（同文件:1007）→ `header.config.provider/model`（types.ts:246-248、262、264）。取不到就报错，**绝不退回默认模型**。
+- **方法签名与网关校验逐字对齐**：网关用 `methodParameterNames`（dsh-api-gateway/src/index.ts:1586-1620）从 Host 方法的 JS 源码解析参数名，所以 Host 方法的参数名必须与客户端 args 的键一致（`summarize(sessionId, text)` / `mergePoints(sessionId, candidates)`）。
+- **改了 index.js 若 UI 无变化**：Host 半是 ESM 模块，`set_plugin false→true` 反复开关可能复用旧模块实例；先重启 DSH 应用再排查。
 
 ## 五、核对 API 契约的方法（改动前必做）
 

@@ -1,7 +1,7 @@
 window.__ModuleLoader__.load({
   id: '@setsunayang/dsh-qdrant',
   factory(require) {
-    console.log('[dsh-qdrant] client build 20261204-60 (review fixes)');
+    console.log('[dsh-qdrant] client build 20261205-61 (review fixes)');
     const React = require('react');
     const h = React.createElement;
 
@@ -54,7 +54,7 @@ window.__ModuleLoader__.load({
       storageNote: '连接信息仅保存在本机的 DSH 客户端存储中。注意：本机其他程序或同源页面代码理论上可读取该存储，请勿在共享或不受信任的环境使用。',
       collections: '集合',
       refresh: '刷新',
-      loading: '加载中…（build 20261204-60）',
+      loading: '加载中…（build 20261205-61）',
       empty: '服务器上还没有集合。',
       fetchFail: '加载失败',
       backToList: '返回集合列表',
@@ -139,6 +139,27 @@ window.__ModuleLoader__.load({
       embOnboardDoneTitle: '完成',
       embOnboardDoneBody: '配置已保存，回到星云或集合详情即可语义搜索；之后可随时在设置页修改。',
       embOnboardClose: '关闭',
+      extractButton: '提取会话',
+      extractSummarizing: '提炼中…',
+      extractNoMessages: '当前会话还没有可提取的消息。',
+      extractNoNew: '自上次提取后没有新消息。',
+      extractSessionUnreadable: '读不到当前会话内容，请切回对话页签再试一次。',
+      extractEmpty: '提炼服务没有给出要点，请重试。',
+      extractDialogTitle: '把要点写入集合',
+      extractDialogTarget: '目标集合：{name}',
+      extractDialogRangeFull: '范围：全量（共 {n} 条消息）',
+      extractDialogRangeInc: '范围：增量（新增 {m} 条消息，共 {n} 条）',
+      extractDialogPoints: '共 {n} 条要点，确认后逐条向量化写入：',
+      extractDialogWarning: '内容相同的要点会写成同一个点，重复提取不会产生重复数据。',
+      extractDialogBusy: '写入中 {n}/{total}',
+      extractDialogConfirm: '确认写入',
+      extractDialogClose: '取消',
+      extractResultOk: '已写入 {ok} 条到 {name}。',
+      extractResultPartial: '写入 {ok} 条成功、{fail} 条失败（{name}）：',
+      extractFallbackTitle: '这台 DSH 没有会话提炼服务',
+      extractFallbackBody: '下面是本次要提炼的会话内容和提示词。把它们复制到对话里，让助手按提示词给出要点；要点拿到后可回到这里手动写入。',
+      extractFallbackPromptLabel: '提示词',
+      extractFallbackTextLabel: '会话内容',
     };
     const en = {
       tabTitle: 'Qdrant',
@@ -181,7 +202,7 @@ window.__ModuleLoader__.load({
       storageNote: 'Connection info is stored locally in this DSH client only. Note: other local programs or same-origin page code can in theory read it — avoid shared or untrusted environments.',
       collections: 'Collections',
       refresh: 'Refresh',
-      loading: 'Loading… (build 20261204-60)',
+      loading: 'Loading… (build 20261205-61)',
       empty: 'No collections on this server yet.',
       fetchFail: 'Failed to load',
       backToList: 'Back to collections',
@@ -266,6 +287,27 @@ window.__ModuleLoader__.load({
       embOnboardDoneTitle: 'Done',
       embOnboardDoneBody: 'Configuration saved. Go back to the nebula view or collection detail to search semantically; you can change it anytime in Settings.',
       embOnboardClose: 'Close',
+      extractButton: 'Extract chat',
+      extractSummarizing: 'Summarizing…',
+      extractNoMessages: 'This session has no messages to extract yet.',
+      extractNoNew: 'No new messages since the last extraction.',
+      extractSessionUnreadable: 'Cannot read this session right now — switch back to the chat tab and retry.',
+      extractEmpty: 'The summarizer returned no points. Please retry.',
+      extractDialogTitle: 'Write points into a collection',
+      extractDialogTarget: 'Target collection: {name}',
+      extractDialogRangeFull: 'Scope: full session ({n} messages)',
+      extractDialogRangeInc: 'Scope: incremental ({m} new messages of {n})',
+      extractDialogPoints: '{n} points. Each one is embedded and written on confirm:',
+      extractDialogWarning: 'Identical points map to the same record, so re-extracting does not duplicate data.',
+      extractDialogBusy: 'Writing {n}/{total}',
+      extractDialogConfirm: 'Write',
+      extractDialogClose: 'Cancel',
+      extractResultOk: 'Wrote {ok} points to {name}.',
+      extractResultPartial: 'Wrote {ok} points, {fail} failed ({name}):',
+      extractFallbackTitle: 'No session summarizer on this DSH',
+      extractFallbackBody: 'Below is the session text and the prompt for this extraction. Paste both into the chat and let the assistant produce the points; you can then write them here manually.',
+      extractFallbackPromptLabel: 'Prompt',
+      extractFallbackTextLabel: 'Session text',
     };
 
     // ---------------------------------------------------------------- config
@@ -528,6 +570,437 @@ window.__ModuleLoader__.load({
       const vector = extract(body);
       if (!Array.isArray(vector)) throw new Error('Embedding 服务返回格式异常');
       return vector;
+    }
+
+    // ------------------------------------------------- session extraction
+    // Client half of openspec nebula-session-extract: read the current
+    // conversation, flatten it to plain text, ask the Host service for the
+    // durable points, confirm with the user, then embed + upsert them.
+    //
+    // The apply() closure is the only place that holds ctx, and NebulaView is a
+    // plain function component that receives slot props only. Official packages
+    // (dsh-client-ui-chat apply.ts:237, dsh-client-ui-plan index.ts:79) solve
+    // this by pre-binding closures over ctx and passing them down through
+    // inject — a route a third-party slot owner does not have, because inject is
+    // exactly what feeds our own props. One module slot, written once in apply,
+    // is the smallest bridge that keeps the click-time ctx read explicit.
+    let moduleCtx = null;
+
+    const EXTRACT_POS_KEY = 'dsh-qdrant.extractPos'; // sessionId -> extracted message count
+    const EXTRACT_SEGMENT_MAX = 48000;               // chars per summarize call
+    const EXTRACT_POINT_MAX = 20;                    // hard cap after merge
+    const EXTRACT_TIMEOUT_MS = 60000;                // one model call budget
+    // Role labels are model-facing text, not UI copy: they ride the prompt as
+    // written, so they stay out of the locale dictionaries (the reply language
+    // follows the session, not the client language).
+    const EXTRACT_ROLE_USER = '[用户] ';
+    const EXTRACT_ROLE_ASSISTANT = '[助手] ';
+    // Zero-RPC fallback prompt (design D1): the same intent the Host service
+    // sends, so a user without the Host half can paste both blocks into the
+    // chat and still get usable points.
+    const EXTRACT_PROMPT = '请阅读下面的会话文本，提炼出值得长期记住的信息要点。'
+      + '每条要点一行，脱离对话上下文也能独立理解，不超过 20 条；只输出要点，不要解释。';
+    // Fixed UUIDv5 namespace for point ids. The bytes are arbitrary but must
+    // NEVER change: a new namespace re-mints every id and silently breaks the
+    // idempotency promise (same content -> same point).
+    const EXTRACT_ID_NAMESPACE = [
+      0x1d, 0x9e, 0x4b, 0x27, 0x6c, 0x11, 0x4a, 0x8f,
+      0xb2, 0x0d, 0x3c, 0x51, 0x7e, 0x94, 0x2a, 0x63,
+    ];
+
+    // {name} interpolation for the extraction copy. The locale service is used
+    // with bare keys everywhere else in this file; keeping that contract and
+    // formatting here avoids a dependency on t()'s optional vars argument.
+    function xt(t, key, vars) {
+      let text = t(key);
+      const names = Object.keys(vars || {});
+      for (let i = 0; i < names.length; i++) {
+        text = text.split('{' + names[i] + '}').join(String(vars[names[i]]));
+      }
+      return text;
+    }
+
+    function readExtractPos() {
+      try {
+        const raw = window.localStorage.getItem(EXTRACT_POS_KEY);
+        if (!raw) return {};
+        const parsed = JSON.parse(raw);
+        return parsed && typeof parsed === 'object' ? parsed : {};
+      } catch (e) {
+        return {}; // unreadable record == no record: full extraction, never a crash
+      }
+    }
+
+    function writeExtractPos(sessionId, count) {
+      if (!sessionId) return;
+      try {
+        const all = readExtractPos();
+        all[sessionId] = count;
+        window.localStorage.setItem(EXTRACT_POS_KEY, JSON.stringify(all));
+      } catch (e) {
+        // Storage full or disabled: the write itself succeeded, only the
+        // incremental shortcut is lost — say nothing, the next run reads all.
+      }
+    }
+
+    // Resolve the chat target source for one session. Two official consumers do
+    // the same walk (ui-chat apply.ts:125, ui-plan index.ts:84): sessions.binding
+    // may be undefined, and uiConversation.binding THROWS for an unknown or no
+    // longer active session (conversation/assembly.ts:263/265). Both must
+    // degrade to "unreadable session" instead of tearing the view down.
+    //
+    // Subscribing is also what ACTIVATES the target ("the first subscriber
+    // activates the target ... for the remaining Session lifetime",
+    // assembly.ts:45) — without a subscriber another mounted view can own it and
+    // getSnapshot() legitimately returns undefined.
+    function sessionChatSource(sessionId) {
+      const ctx = moduleCtx;
+      if (!ctx || !ctx.sessions || !ctx.uiConversation || !sessionId) return null;
+      let binding;
+      try { binding = ctx.sessions.binding(sessionId); } catch (e) { return null; }
+      if (binding === undefined || binding === null) return null;
+      try { return ctx.uiConversation.binding(binding).target('chat'); } catch (e) { return null; }
+    }
+
+    // User / steering messages carry ContentBlock[] (`type: 'text'`), assistant
+    // messages carry AssistantBlock[] (`kind: 'text'`). One helper plus the
+    // discriminator key keeps both shapes honest without duplicating the walk.
+    function textOfBlocks(blocks, key) {
+      if (!Array.isArray(blocks)) return '';
+      const parts = [];
+      for (let i = 0; i < blocks.length; i++) {
+        const block = blocks[i];
+        if (block && block[key] === 'text' && typeof block.text === 'string') {
+          const text = block.text.trim();
+          if (text !== '') parts.push(text);
+        }
+      }
+      return parts.join('\n');
+    }
+
+    function messageTextFor(node) {
+      if (!node) return '';
+      if (node.kind === 'user' || node.kind === 'steering') return textOfBlocks(node.content, 'type');
+      if (node.kind === 'assistant') return textOfBlocks(node.blocks, 'kind');
+      return '';
+    }
+
+    function sessionNodesOf(snapshot) {
+      if (!snapshot || !snapshot.legacy || !Array.isArray(snapshot.legacy.nodes)) return null;
+      return snapshot.legacy.nodes;
+    }
+
+    // Session message count as the extract flow defines it: text-bearing user /
+    // assistant turns only. Using that unit (instead of raw node count) keeps the
+    // stored position stable when a turn adds reasoning or tool nodes.
+    //
+    // Returns null (unknown) when there is no snapshot to read yet — a target
+    // that has not been activated has none, and calling that "0 messages" would
+    // grey out the button with no explanation. Only a readable empty session
+    // reports 0.
+    function countSessionMessages(snapshot) {
+      const nodes = sessionNodesOf(snapshot);
+      if (nodes === null) return null;
+      let count = 0;
+      for (let i = 0; i < nodes.length; i++) {
+        if (messageTextFor(nodes[i]) !== '') count++;
+      }
+      return count;
+    }
+
+    // Collect from a recorded position on. A record that no longer fits (session
+    // shorter than the record, or garbage) falls back to a full read: reporting
+    // "nothing new" because the count moved the wrong way would silently strand
+    // the user's content.
+    function collectSessionText(sessionId, fromIndex) {
+      const source = sessionChatSource(sessionId);
+      if (source === null) return null;
+      let snapshot;
+      try { snapshot = source.getSnapshot(); } catch (e) { return null; }
+      const nodes = sessionNodesOf(snapshot);
+      if (nodes === null) return null;
+      const messages = [];
+      for (let i = 0; i < nodes.length; i++) {
+        const node = nodes[i];
+        const text = messageTextFor(node);
+        if (text === '') continue;
+        messages.push({ role: node.kind === 'assistant' ? 'assistant' : 'user', text: text });
+      }
+      const total = messages.length;
+      const prev = typeof fromIndex === 'number' && Number.isFinite(fromIndex) ? Math.floor(fromIndex) : -1;
+      const from = prev >= 0 && prev <= total ? prev : 0;
+      return { total: total, from: from, messages: messages.slice(from) };
+    }
+
+    function formatExtractLine(message) {
+      return (message.role === 'assistant' ? EXTRACT_ROLE_ASSISTANT : EXTRACT_ROLE_USER) + message.text;
+    }
+
+    function formatExtractText(messages) {
+      const lines = [];
+      for (let i = 0; i < messages.length; i++) lines.push(formatExtractLine(messages[i]));
+      return lines.join('\n');
+    }
+
+    // Split at message boundaries so a segment never starts mid-message: the
+    // model has to see whole turns, no matter how long the session is. A single
+    // message longer than the budget cannot be split without cutting text, so it
+    // gets an oversized segment of its own — silently dropping the head is the
+    // one thing the spec forbids.
+    function segmentExtractText(messages) {
+      const segments = [];
+      let current = [];
+      let size = 0;
+      for (let i = 0; i < messages.length; i++) {
+        const line = formatExtractLine(messages[i]);
+        if (current.length > 0 && size + line.length + 1 > EXTRACT_SEGMENT_MAX) {
+          segments.push(current.join('\n'));
+          current = [];
+          size = 0;
+        }
+        current.push(line);
+        size += line.length + 1;
+      }
+      if (current.length > 0) segments.push(current.join('\n'));
+      return segments;
+    }
+
+    // The Host returns one point per line as plain text (not JSON): keep the
+    // transport dumb and strip list markers here, so a model that answers
+    // "1. xxx" or "- xxx" still yields clean payload content.
+    function parsePoints(text) {
+      const lines = String(text == null ? '' : text).split('\n');
+      const points = [];
+      for (let i = 0; i < lines.length; i++) {
+        const line = lines[i].replace(/^\s*(?:[-*•]|\d+[.)、])\s*/, '').trim();
+        if (line !== '') points.push(line);
+      }
+      return points;
+    }
+
+    // Full-width -> half-width and whitespace folding: the client-side dedupe
+    // only fires when mergePoints is unavailable, and it must never merge two
+    // genuinely different points, so it compares aggressively normalized text.
+    function normalizePoint(text) {
+      return String(text)
+        .replace(/[\uff01-\uff5e]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0))
+        .replace(/\u3000/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .toLowerCase();
+    }
+
+    function dedupePoints(points, limit) {
+      const seen = new Set();
+      const out = [];
+      for (let i = 0; i < points.length; i++) {
+        const key = normalizePoint(points[i]);
+        if (key === '' || seen.has(key)) continue;
+        seen.add(key);
+        out.push(points[i]);
+        if (out.length >= limit) break;
+      }
+      return out;
+    }
+
+    function utf8Bytes(text) {
+      const bytes = [];
+      for (const ch of text) {
+        const cp = ch.codePointAt(0);
+        if (cp < 0x80) bytes.push(cp);
+        else if (cp < 0x800) bytes.push(0xc0 | (cp >> 6), 0x80 | (cp & 0x3f));
+        else if (cp < 0x10000) bytes.push(0xe0 | (cp >> 12), 0x80 | ((cp >> 6) & 0x3f), 0x80 | (cp & 0x3f));
+        else bytes.push(0xf0 | (cp >> 18), 0x80 | ((cp >> 12) & 0x3f), 0x80 | ((cp >> 6) & 0x3f), 0x80 | (cp & 0x3f));
+      }
+      return new Uint8Array(bytes);
+    }
+
+    // Deterministic point id (design D3): UUIDv5 over "session-extract:<content>"
+    // with a fixed namespace, so repeated extraction of unchanged points upserts
+    // the same ids instead of appending duplicates. crypto.subtle is async and
+    // already available in this webview; the id must be a UUID string because
+    // Qdrant only accepts UUIDs or integers.
+    async function extractPointId(content) {
+      const subtle = (typeof crypto !== 'undefined' && crypto && crypto.subtle) ? crypto.subtle : null;
+      if (!subtle) throw new Error('当前环境不支持 crypto.subtle，无法生成稳定点 id');
+      const namespace = new Uint8Array(EXTRACT_ID_NAMESPACE);
+      const body = utf8Bytes('session-extract:' + content);
+      const data = new Uint8Array(namespace.length + body.length);
+      data.set(namespace, 0);
+      data.set(body, namespace.length);
+      const digest = new Uint8Array(await subtle.digest('SHA-1', data));
+      const bytes = digest.slice(0, 16);
+      bytes[6] = (bytes[6] & 0x0f) | 0x50; // version 5
+      bytes[8] = (bytes[8] & 0x3f) | 0x80; // RFC 4122 variant
+      let hex = '';
+      for (let i = 0; i < bytes.length; i++) hex += (bytes[i] < 16 ? '0' : '') + bytes[i].toString(16);
+      return hex.slice(0, 8) + '-' + hex.slice(8, 12) + '-' + hex.slice(12, 16)
+        + '-' + hex.slice(16, 20) + '-' + hex.slice(20, 32);
+    }
+
+    // The Host contribution answers through the Remote envelope
+    // {ok:true,value} | {ok:false,error}. Every step of that access is optional
+    // at runtime: a build without the Host half, a failed mount, or a namespace
+    // that never registered all land on the same "not available" result instead
+    // of a TypeError in the click handler.
+    function extractRemote() {
+      const ctx = moduleCtx;
+      const conn = ctx ? ctx.connection : null;
+      const rpc = conn ? conn.rpc : null;
+      if (!rpc || typeof rpc.call !== 'function') return null;
+      // The Host half answers under the namespace 'qdrantExtract'. The Gateway
+      // addresses a Remote method as '<namespace>/<method>' and carries the
+      // arguments as ONE named 'args' object -- exactly what the generated
+      // Remote client sends (dsh-api-gateway/src/client/index.ts:452-458).
+      //
+      // Why not ctx.remote.qdrantExtract: that namespace is a BUILD artifact
+      // (dsh-api-remotes ships one generated descriptor per official plugin),
+      // and this bundle is installed at runtime, so no descriptor exists and
+      // the lookup returns undefined. Connection RPC needs none of that.
+      const call = async (method, args) => {
+        try {
+          return await rpc.call('/api', 'qdrantExtract/' + method, { args });
+        } catch (error) {
+          // A 404 means the Gateway does not claim the endpoint: the Host half
+          // is absent or failed to assemble. That is the very situation the
+          // manual fallback exists for, so it wears the same marker.
+          const message = (error && error.message) || String(error);
+          if (/HTTP 404/.test(message)) throw new Error('EXTRACT_NO_REMOTE');
+          throw error;
+        }
+      };
+      return {
+        summarize: (sessionId, text) => call('summarize', { sessionId, text }),
+        mergePoints: (sessionId, candidates) => call('mergePoints', { sessionId, candidates }),
+      };
+    }
+
+    function unwrapRemote(answer) {
+      if (!answer || typeof answer !== 'object') throw new Error('提炼服务没有返回结果');
+      if (answer.ok === true) {
+        const value = answer.value;
+        if (typeof value !== 'string') throw new Error('提炼服务返回格式异常');
+        return value;
+      }
+      const failure = answer.error;
+      const message = failure && (failure.message || failure.code);
+      throw new Error(message ? String(message) : '提炼服务调用失败');
+    }
+
+    function withExtractTimeout(promise, label) {
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          const e = new Error(label + '超时（' + Math.round(EXTRACT_TIMEOUT_MS / 1000) + ' 秒）：模型服务未响应');
+          e.name = 'TimeoutError';
+          reject(e);
+        }, EXTRACT_TIMEOUT_MS);
+        promise.then(
+          (value) => { clearTimeout(timer); resolve(value); },
+          (error) => { clearTimeout(timer); reject(error); });
+      });
+    }
+
+    function remoteCall(run) {
+      return withExtractTimeout(new Promise((resolve) => { resolve(run()); }), '提炼');
+    }
+
+    // Confirmation dialog for session extraction: the same floating-window
+    // language as NebulaOnboard / EmbOnboard (token colors, brand-red primary
+    // action), because a second modal style would read as a different product.
+    // The points are shown verbatim — the dialog IS the consent gate, so nothing
+    // is summarized or truncated here.
+    function ExtractDialog({ t, data, progress, onConfirm, onCancel }) {
+      const busy = progress !== null;
+      const win = {
+        position: 'absolute', left: '50%', top: '50%', transform: 'translate(-50%, -50%)',
+        width: 520, maxWidth: '92%', maxHeight: '84%', boxSizing: 'border-box',
+        display: 'flex', flexDirection: 'column',
+        background: 'var(--dsw-alias-bg-layer-1)',
+        border: '1px solid var(--dsw-alias-border-l3)', borderRadius: 12,
+        boxShadow: '0 12px 40px rgba(0,0,0,0.35)',
+        padding: '18px 20px 14px', zIndex: 8,
+      };
+      const scopeText = data.from === 0
+        ? xt(t, 'extractDialogRangeFull', { n: data.total })
+        : xt(t, 'extractDialogRangeInc', { m: data.newCount, n: data.total });
+      return h('div', {
+        style: {
+          position: 'absolute', left: 0, right: 0, top: 0, bottom: 0,
+          background: 'radial-gradient(ellipse at 50% 45%, rgba(220,36,76,0.10), rgba(0,0,0,0) 70%)',
+          display: 'flex', zIndex: 7,
+        },
+      },
+        h('div', { style: win },
+          h('div', { style: { fontSize: 11.5, fontWeight: 600, color: BRAND, letterSpacing: 0.4 } }, 'QDRANT'),
+          h('div', { style: { fontSize: 14, fontWeight: 600, margin: '2px 0 10px', color: 'var(--dsw-alias-label-primary)' } },
+            t('extractDialogTitle')),
+          h('div', { style: muted }, xt(t, 'extractDialogTarget', { name: data.collection })),
+          h('div', { style: Object.assign({}, muted, { marginTop: 2 }) }, scopeText),
+          h('div', { style: Object.assign({}, muted, { marginTop: 2 }) }, xt(t, 'extractDialogPoints', { n: data.points.length })),
+          h('div', {
+            style: Object.assign({}, cardStyle, { marginTop: 10, overflow: 'auto', minHeight: 0, flex: 1 }),
+          },
+            data.points.map((point, i) => h('div', {
+              key: i,
+              style: { fontSize: 12.5, lineHeight: '19px', color: 'var(--dsw-alias-label-primary)', marginBottom: i === data.points.length - 1 ? 0 : 8, overflowWrap: 'anywhere' },
+            }, (i + 1) + '. ' + point))),
+          h('div', { style: Object.assign({}, muted, { marginTop: 8, lineHeight: '17px' }) }, t('extractDialogWarning')),
+          busy
+            ? h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, marginTop: 10 } },
+              h('span', { style: { fontSize: 12, color: 'var(--dsw-alias-label-secondary)' } },
+                xt(t, 'extractDialogBusy', { n: progress.done, total: progress.total })))
+            : null,
+          h('div', { style: { display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 14 } },
+            h('button', {
+              className: 'dshq-btn',
+              style: Object.assign({}, buttonStyle, { padding: '5px 12px' }),
+              disabled: busy,
+              onClick: busy ? undefined : onCancel,
+            }, t('extractDialogClose')),
+            h('button', {
+              className: 'dshq-btn',
+              style: Object.assign({}, buttonStyle, { padding: '5px 14px', background: BRAND, borderColor: BRAND, color: '#fff' }, busy ? { opacity: 0.6, cursor: 'default' } : null),
+              disabled: busy,
+              onClick: busy ? undefined : onConfirm,
+            }, t('extractDialogConfirm')))));
+    }
+
+    // Zero-RPC fallback (design D1): without the Host half there is no model
+    // call, so hand the user the exact same material to paste into the chat.
+    // This is a path, not an error state: the flow still lets them get points.
+    function ExtractFallback({ t, text, prompt, onClose }) {
+      const win = {
+        position: 'absolute', left: '50%', top: '50%', transform: 'translate(-50%, -50%)',
+        width: 560, maxWidth: '92%', maxHeight: '84%', boxSizing: 'border-box',
+        display: 'flex', flexDirection: 'column',
+        background: 'var(--dsw-alias-bg-layer-1)',
+        border: '1px solid var(--dsw-alias-border-l3)', borderRadius: 12,
+        boxShadow: '0 12px 40px rgba(0,0,0,0.35)',
+        padding: '18px 20px 14px', zIndex: 8,
+      };
+      const scroll = { overflow: 'auto', minHeight: 0, maxHeight: 200, flexShrink: 1 };
+      return h('div', {
+        style: {
+          position: 'absolute', left: 0, right: 0, top: 0, bottom: 0,
+          background: 'radial-gradient(ellipse at 50% 45%, rgba(220,36,76,0.10), rgba(0,0,0,0) 70%)',
+          display: 'flex', zIndex: 7,
+        },
+      },
+        h('div', { style: win },
+          h('div', { style: { fontSize: 14, fontWeight: 600, margin: '0 0 6px', color: 'var(--dsw-alias-label-primary)' } },
+            t('extractFallbackTitle')),
+          h('div', { style: { fontSize: 12.5, lineHeight: '19px', color: 'var(--dsw-alias-label-secondary)' } },
+            t('extractFallbackBody')),
+          h('div', { style: Object.assign({}, muted, { marginTop: 10 }) }, t('extractFallbackPromptLabel')),
+          h('div', { style: scroll }, h(NebulaCopyBlock, { code: prompt, copyLabel: t('onboardCopy'), copiedLabel: t('onboardCopied') })),
+          h('div', { style: Object.assign({}, muted, { marginTop: 8 }) }, t('extractFallbackTextLabel')),
+          h('div', { style: scroll }, h(NebulaCopyBlock, { code: text, copyLabel: t('onboardCopy'), copiedLabel: t('onboardCopied') })),
+          h('div', { style: { display: 'flex', justifyContent: 'flex-end', marginTop: 12 } },
+            h('button', {
+              className: 'dshq-btn',
+              style: Object.assign({}, buttonStyle, { padding: '5px 12px' }),
+              onClick: onClose,
+            }, t('nebulaClose')))));
     }
 
     // ------------------------------------------------------ payload filter
@@ -2983,7 +3456,7 @@ window.__ModuleLoader__.load({
               }, t('save')))));
     }
 
-    function NebulaView({ t }) {
+    function NebulaView({ t, sessionId }) {
       const [config, setConfig] = React.useState(readConfig);
       const [collections, setCollections] = React.useState(null);
       // Single-select: the selection is always [] or [name]. A slice keeps this
@@ -3635,6 +4108,183 @@ window.__ModuleLoader__.load({
         }
       };
 
+      // ---- session extraction state (openspec nebula-session-extract) ----
+      // Short in-view flow: assembling, one model round-trip, one dialog, one
+      // serial write loop. Local state, NOT the nebulaNotify bridge: the bridge
+      // exists for loads that outlive their instance (they keep running after a
+      // tab switch); an extraction that gets unmounted mid-write still finishes
+      // its writes and still records the position (the promise chain does not
+      // depend on the component), only the progress display dies with the
+      // instance. Bridging it would mean persisting dialog/points state for a
+      // flow that always finishes in seconds.
+      const [extracting, setExtracting] = React.useState(false);
+      const [extractDialog, setExtractDialog] = React.useState(null);
+      const [extractProgress, setExtractProgress] = React.useState(null);
+      const [extractResult, setExtractResult] = React.useState(null);
+      const [extractError, setExtractError] = React.useState(null);
+      const [extractFallback, setExtractFallback] = React.useState(null);
+      // Message count drives the button's disabled state. Subscribing to the
+      // chat source is also what ACTIVATES the target for this session
+      // (conversation/assembly.ts:45): without a subscriber getSnapshot() may
+      // legitimately stay undefined and the button would read "0 messages"
+      // forever. Activation is one-way and lasts the session, so this costs one
+      // subscription, not a re-render loop.
+      //
+      // null means "unknown" and deliberately does NOT disable the button: an
+      // unreadable session is not an empty session, and a greyed-out button
+      // would explain nothing. Only a positively counted 0 disables it; the
+      // unknown case stays clickable so runExtract can say what went wrong.
+      const [sessionMsgCount, setSessionMsgCount] = React.useState(null);
+      React.useEffect(() => {
+        setSessionMsgCount(null);
+        const source = sessionChatSource(sessionId);
+        if (source === null) return;
+        const update = () => {
+          try { setSessionMsgCount(countSessionMessages(source.getSnapshot())); }
+          catch (e) { setSessionMsgCount(null); }
+        };
+        update();
+        let unsubscribe = null;
+        try { unsubscribe = source.subscribe(update); } catch (e) { unsubscribe = null; }
+        return () => { if (typeof unsubscribe === 'function') unsubscribe(); };
+      }, [sessionId]);
+
+      const runExtract = async () => {
+        if (extracting || extractProgress !== null || extractDialog !== null || sel.length === 0) return;
+        // Same guard as runSearch: no embedding service means the write half can
+        // never succeed, so the wizard opens BEFORE any model call or dialog.
+        if (config.embUrl.trim() === '' || config.embModel.trim() === '') { setEmbWizardOpen(true); return; }
+        setExtractError(null); setExtractResult(null); setExtractFallback(null);
+        const collection = sel[0];
+        const positions = readExtractPos();
+        const recorded = positions[sessionId];
+        const collected = collectSessionText(sessionId, typeof recorded === 'number' ? recorded : -1);
+        if (collected === null) { setExtractError(t('extractSessionUnreadable')); return; }
+        if (collected.total === 0) { setExtractError(t('extractNoMessages')); return; }
+        // A recorded position at the end of the session is the "nothing new"
+        // case the spec calls out: say so instead of feeding the model an empty
+        // string (which comes back as an empty or invent-a-point answer).
+        if (collected.messages.length === 0) { setExtractError(t('extractNoNew')); return; }
+        const segments = segmentExtractText(collected.messages);
+        setExtracting(true);
+        try {
+          const remote = extractRemote();
+          if (remote === null) throw new Error('EXTRACT_NO_REMOTE');
+          const candidates = [];
+          for (let i = 0; i < segments.length; i++) {
+            const text = unwrapRemote(await remoteCall(() => remote.summarize(sessionId, segments[i])));
+            const points = parsePoints(text);
+            if (points.length === 0) throw new Error(t('extractEmpty'));
+            for (let j = 0; j < points.length; j++) candidates.push(points[j]);
+          }
+          let points;
+          if (segments.length > 1) {
+            // One merge pass over the candidates keeps the final list coherent;
+            // when it fails (or the Host half lacks it) fall back to the client
+            // dedupe rather than failing a flow whose points already exist.
+            let merged = null;
+            if (typeof remote.mergePoints === 'function') {
+              try {
+                merged = parsePoints(unwrapRemote(await remoteCall(() => remote.mergePoints(sessionId, candidates.join('\n')))));
+              } catch (e) {
+                merged = null;
+              }
+            }
+            points = merged !== null && merged.length > 0 ? merged : candidates;
+            points = dedupePoints(points, EXTRACT_POINT_MAX);
+          } else {
+            points = dedupePoints(candidates, EXTRACT_POINT_MAX);
+          }
+          if (points.length === 0) { setExtractError(t('extractEmpty')); return; }
+          setExtractDialog({
+            sessionId: sessionId,
+            collection: collection,
+            points: points,
+            total: collected.total,
+            from: collected.from,
+            newCount: collected.messages.length,
+          });
+        } catch (e) {
+          // A missing Host half is not a user error: the fallback hands over the
+          // exact material so the points can still be produced by the assistant
+          // itself. Only that one signal diverts here — a real summarize
+          // failure must reach the user as an error, not as a panel that says
+          // "your DSH is too old".
+          if (e && e.message === 'EXTRACT_NO_REMOTE') {
+            setExtractFallback({ prompt: EXTRACT_PROMPT, text: formatExtractText(collected.messages) });
+          } else {
+            setExtractError((e && e.message) || String(e));
+          }
+        } finally {
+          setExtracting(false);
+        }
+      };
+
+      const confirmExtract = async () => {
+        const job = extractDialog;
+        if (!job || extractProgress !== null) return;
+        // Read the config once, at confirm time: the wizard's save (or a
+        // settings edit while the dialog was open) must be honoured, and the
+        // write must not be pinned to the config captured when the view first
+        // rendered.
+        const writeCfg = readConfig();
+        const failed = [];
+        let ok = 0;
+        setExtractProgress({ done: 0, total: job.points.length });
+        for (let i = 0; i < job.points.length; i++) {
+          const point = job.points[i];
+          try {
+            const vector = await embedText(writeCfg, point);
+            const id = await extractPointId(point);
+            const payload = { content: point, source: 'session-extract', timestamp: new Date().toISOString() };
+            await apiRequest('PUT', writeCfg, '/collections/' + encodeURIComponent(job.collection) + '/points',
+              { points: [{ id: id, vector: vector, payload: payload }] });
+            ok++;
+          } catch (e) {
+            // Keep the content together with its error: a partial failure must
+            // show what did not get in, otherwise the only copy is the user's
+            // memory.
+            failed.push({ content: point, message: (e && e.message) || String(e) });
+          }
+          setExtractProgress({ done: i + 1, total: job.points.length });
+        }
+        // Spec: the position advances when the write flow ends, partial failure
+        // included ("写入流程结束（含部分失败）"). Cancel and summarize failure
+        // leave it untouched. A total failure (ok === 0) is the one corner the
+        // spec does not name: nothing was written, so the position stays put and
+        // a retry still sees the same text instead of stranding it behind a
+        // "no new messages" answer.
+        if (ok > 0) writeExtractPos(job.sessionId, job.total);
+        setExtractProgress(null);
+        setExtractDialog(null);
+        setExtractResult({ ok: ok, failed: failed, collection: job.collection, total: job.points.length });
+      };
+
+      const cancelExtract = () => {
+        if (extractProgress !== null) return;
+        // Cancel writes nothing and does not touch the position — the next run
+        // has to see exactly the same messages.
+        setExtractDialog(null);
+      };
+
+      const extractBusy = extracting || extractProgress !== null;
+      const extractLine = extractError !== null
+        ? h('div', { style: { fontSize: 12, color: '#d0453c', padding: '6px 12px 0' } }, extractError)
+        : extractResult !== null
+          ? h('div', { style: { fontSize: 12, color: extractResult.failed.length > 0 ? '#d0453c' : '#2e8b46', padding: '6px 12px 0' } },
+            extractResult.failed.length > 0
+              ? xt(t, 'extractResultPartial', { ok: extractResult.ok, fail: extractResult.failed.length, name: extractResult.collection })
+              : xt(t, 'extractResultOk', { ok: extractResult.ok, name: extractResult.collection }),
+            extractResult.failed.length > 0
+              ? h('div', { style: Object.assign({}, muted, { marginTop: 2, color: 'var(--dsw-alias-label-tertiary)' }) },
+                extractResult.failed.map((f, i) => h('div', { key: i, style: { overflowWrap: 'anywhere' } }, '· ' + f.content + ' — ' + f.message)))
+              : null,
+            h('button', {
+              className: 'dshq-link',
+              style: { marginLeft: 8, padding: 0, background: 'none', border: 'none', cursor: 'pointer', color: 'var(--dsw-alias-state-business-primary)', fontSize: 12 },
+              onClick: () => setExtractResult(null),
+            }, t('nebulaClose')))
+          : null;
       const pickRef = React.useRef(() => {});
       pickRef.current = (i, cx, cy) => {
         if (i === -1 || i === selected) { setSelected(-1); return; }
@@ -3755,6 +4405,21 @@ window.__ModuleLoader__.load({
             },
           },
             GALAXY_SHAPES.map((s) => h('option', { key: s.id, value: s.id }, s.zh)))),
+        // Session extraction sits with the other left-side controls: it acts
+        // on the selected collection, like Load does, and the search pair keeps
+        // hugging the right edge.
+        h('button', {
+          className: 'dshq-btn',
+          style: Object.assign({}, buttonStyle, { padding: '5px 10px' },
+            (sel.length === 0 || sessionMsgCount === 0 || extractBusy) ? { opacity: 0.5, cursor: 'default' } : null),
+          // No collection, no messages, or a run already in flight: the click
+          // would do nothing (or double-write), so show it as unavailable.
+          // sessionMsgCount === null means "not readable yet" and stays
+          // enabled; only a positively counted 0 disables (see helpers).
+          disabled: sel.length === 0 || sessionMsgCount === 0 || extractBusy,
+          title: t('extractButton'),
+          onClick: runExtract,
+        }, extracting ? t('extractSummarizing') : t('extractButton')),
         h('span', { style: { flex: 1 } }),
         h('input', {
           className: 'dshq-field',
@@ -3888,6 +4553,7 @@ window.__ModuleLoader__.load({
         },
           toolbar,
           nebulaSearchLine,
+          extractLine,
           h('div', { ref: stageRef, style: { position: 'relative', flex: 1, minHeight: 0 } },
             data && data.coords
               ? h(NebulaCanvas, {
@@ -3921,7 +4587,21 @@ window.__ModuleLoader__.load({
               },
             }, statusLine) : null,
             detailBubble),
-          embWizardOpen ? h(EmbOnboard, { t, onDone: () => setEmbWizardOpen(false) }) : null);
+          embWizardOpen ? h(EmbOnboard, { t, onDone: () => setEmbWizardOpen(false) }) : null,
+          // Modal layer last so it paints above canvas, vignette and status
+          // overlays (all of which sit at zIndex 3-5).
+          extractDialog !== null
+            ? h(ExtractDialog, {
+              t, data: extractDialog, progress: extractProgress,
+              onConfirm: confirmExtract, onCancel: cancelExtract,
+            })
+            : null,
+          extractFallback !== null
+            ? h(ExtractFallback, {
+              t, text: extractFallback.text, prompt: extractFallback.prompt,
+              onClose: () => setExtractFallback(null),
+            })
+            : null);
 
       return h('div', {
         style: { width: '100%', flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' },
@@ -3938,8 +4618,15 @@ window.__ModuleLoader__.load({
 
     // ---------------------------------------------------------------- apply
     return {
-      inject: ['slots', 'locale', 'sidebarRight', 'sidebarRightTabs'],
+      inject: ['slots', 'locale', 'sidebarRight', 'sidebarRightTabs', 'remote', 'sessions', 'uiConversation', 'connection'],
       apply(ctx) {
+        // The extraction flow needs ctx inside a function component, and slot
+        // components only ever receive props. Official packages solve this by
+        // binding ctx in apply and handing the bound closures down through
+        // inject (ui-chat apply.ts:237, ui-plan index.ts:79) — a third-party
+        // slot owner cannot, because inject is what feeds our own props. One
+        // module-level slot keeps the click-time read explicit and testable.
+        moduleCtx = ctx;
         ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'qdrant: dictionaries');
         // Button press feedback: inline styles can't express :hover/:active,
         // so inject one tiny stylesheet for all plugin buttons.
@@ -4003,7 +4690,15 @@ window.__ModuleLoader__.load({
           (iconProps) => h(QdrantIcon, { size: iconProps?.size ?? 16 }),
         )), 'qdrant: settings section icon');
         ctx.effect(() => ctx.slots.inject('conversation.view', () => ctx.slots.register(
-          { name: 'conversation.view', id: VIEW_ID, order: 20, label: () => ctx.locale.bind(NS)('nebulaTab'), locale: NS },
+          {
+            name: 'conversation.view', id: VIEW_ID, order: 20,
+            label: () => ctx.locale.bind(NS)('nebulaTab'), locale: NS,
+            // First positional arg of a session-scope inject is the session id
+            // (renderer scoped-slots runInject); the result is merged into the
+            // component props, which is how NebulaView learns which
+            // conversation to read.
+            inject: (sid) => ({ sessionId: sid }),
+          },
           (viewProps) => h(NebulaBoundary, null, h(NebulaView, viewProps)),
         )), 'qdrant: nebula conversation view');
       },
