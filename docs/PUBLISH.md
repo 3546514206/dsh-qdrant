@@ -10,6 +10,16 @@
 
 按顺序执行，每一行都不能省。细节和为什么见后面各节。
 
+> **先 `cd` 到本工程根目录**（`dsh-qdrant/`，也就是有 `package.json` 的那一层）。`npm publish` 读的是**当前目录**下的 `package.json`，在别的目录跑会报：
+>
+> ```
+> npm error code ENOENT
+> npm error path /Users/<you>/Downloads/package.json
+> npm error Could not read package.json
+> ```
+>
+> 登录和 `npm view` 不挑目录，但发布挑。养成习惯：每条命令都在工程根目录下敲。
+
 ```bash
 # ── 认证：先登录，再探活 ──────────────────────────────
 npm login  --registry=https://registry.npmjs.org      # 打开打印出的地址授权，看到 Logged in as <username>
@@ -226,10 +236,30 @@ npm error 404 Not Found - PUT https://registry.npmjs.org/@setsunayang%2fdsh-qdra
 
 注意这个报错里的 URL 是**官方源**——说明请求确实打到了该去的地方，源没问题，问题在凭证。反过来，如果 URL 里出现 `registry.npm.taobao.org` / `registry.npmmirror.com`，那才是走错了源。
 
-### 登录后仍可能要二次认证（2026-12-04 实证）
+### 登录之后，publish 还会再要一次认证（2026-12-04 / 12-06 两次实证）
 
-`npm login` 显示 "Logged in" 之后，`npm publish` 仍可能中途再弹一次
-`Authenticate your account at: https://www.npmjs.com/auth/cli/…`（npm 正在收紧可绕过 2FA 的 token）。按提示在浏览器里完成这次认证，publish 才会真正走完，最后看到 `+ @setsunayang/dsh-qdrant@<version>` 才算成功。不要在 "Logged in" 后就以为万事大吉。
+`npm login` 显示 `Logged in on https://registry.npmjs.org/.` 之后，`npm publish` 仍可能直接失败：
+
+```
+npm error code EOTP
+npm error This operation requires a one-time password.
+npm error Open this URL in your browser to authenticate:
+npm error   https://www.npmjs.com/auth/cli/<一次性 id>
+npm error
+npm error After authenticating, your token can be retrieved from:
+npm error   https://registry.npmjs.org/-/v1/done?authId=<一次性 id>
+```
+
+这是 npm 在收紧「可绕过 2FA 的 token」：登录只证明你是谁，**发布这个动作本身还要再授权一次**，两次是独立的。
+
+两种处理，取决于你从哪里跑命令：
+
+- **有终端（你自己的 Terminal）**——不用管这个报错。在终端里跑 `npm publish` 时，npm 会先打印 `Authenticate your account at: <url>` 并等你按回车；回车打开浏览器授权完，publish 自动续上。这是[`lib/utils/auth.js:15-23`](https://github.com/npm/cli/blob/latest/lib/utils/auth.js) 的 `otplease` 处理路径，**只在 `stdin`/`stdout` 都是 TTY 时才走**。
+- **没有 TTY（脚本、管道、CI、我这里）**——`otplease` 直接跳过，把脏错误原码抛出来，`authUrl` / `doneUrl` 被替换成 `***`。这时只能改用 Automation Token 绕开交互式 OTP。
+
+所以看到 `EOTP` 不要怀疑凭证，`npm whoami` 此时是好的。要么回终端手动跑一次 publish，要么换成 Automation Token。
+
+成功时最后一行是 `+ @setsunayang/dsh-qdrant@<version>`。
 
 ---
 
@@ -302,6 +332,8 @@ npm 发布不等于市场可见。市场索引（[awesome-dsh-plugin](https://gi
 | `E403 Forbidden` | 账号无该 scope 权限，或包被他人占用 | 确认 `@setsunayang` scope 归属 |
 | `You cannot publish over the previously published versions` | 忘了升版本号 | 升 `package.json` 的 version 重来 |
 | `EPRIVATE` | `package.json` 里留了 `private: true` | 删掉该字段 |
+| `ENOENT` / `Could not read package.json`，路径指向 Downloads 或家目录 | 在错误的目录跑 `npm publish`，它只认当前目录的 `package.json` | `cd` 到工程根目录（有 `package.json` 那层）再发 |
+| `EOTP`，提示 `Open this URL in your browser to authenticate` | 账号开了 2FA，publish 需要一次浏览器授权（与 `npm login` 是两次独立的授权） | 按回车在浏览器完成，npm 会自动续上发布；非交互环境（CI、脚本）改用一个 Automation Token |
 | 发布成功但用户装到旧内容 | 注册表复制延迟 | 等几分钟，`npm view --registry=…` 复查；必要时让用户清 npm 缓存 |
 | 裸 `npm view` 显示的版本比刚发的旧 | 镜像同步比官方源慢一轮 | 以 `--registry=https://registry.npmjs.org` 的结果为准 |
 | `npm pack` 报 `EPERM` / 缓存目录 root 所有 | 本机 npm cache 权限被污染 | `npm pack --dry-run --cache /tmp/npmcache-dshq` 绕过，或按提示 `chown` 修复 |
