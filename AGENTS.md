@@ -6,7 +6,7 @@
 
 `dsh-qdrant` 是一个 **DSH bundle 插件**：在 DSH 里充当 Qdrant 向量数据库的可视化客户端，目标是替代 Qdrant 自带 web ui。
 
-当前进度（v0.4.7 未提交：命中并集填充 openspec nebula-search-hit-union + 两轮 team 审查修复，BUGLIST B38，build 20261204-60 已重载等用户目视验证；单选下拉 v0.4.5 已验证；v0.4.6 设置侧栏图标 + npm 包 + 市场收录已发）：
+当前进度（v0.4.8 开发中：会话提炼 openspec nebula-session-extract + 四轮 team 审查修复 + 提示浮层化，build 20261206-63 已提交 93a5a99、**未推送**，等用户 GUI 点按钮做端到端验收；命中并集填充 v0.4.7 已发；单选下拉 v0.4.5 已验证；v0.4.6 设置侧栏图标 + npm 包 + 市场收录已发）：
 
 - ✅ 右侧栏入口（Guide 卡片 + 独立 tab，芯片带品牌红图标）
 - ✅ 设置页：三张独立卡片——「Qdrant 设置」（Base URL + Token）、「Embedding 服务」（协议 + URL + 模型名 + Token）、「星云视图」（点数配额 + 星系自转速度），各自独立的保存 / 测试按钮，状态互不干扰
@@ -76,9 +76,9 @@ dsh-qdrant/
   7. `ctx.slots.inject('conversation.view', () => ctx.slots.register({name:'conversation.view', id:VIEW_ID, order:20, label, locale:NS}, (viewProps)=>h(NebulaBoundary,null,h(NebulaView,viewProps))))`——**order 20 让「星云」排在对话(0)/轨迹(10)之后**；外层必须包错误边界（`NebulaBoundary`），否则组件异常整页白屏
   8. `ctx.slots.inject('settings.section.icon', () => ctx.slots.register({name:'settings.section.icon', id:'qdrant'}, (p)=>h(QdrantIcon,{size:p?.size??16})))`——设置侧栏导航图标（v0.4.6 起）；座位按 section id 匹配，不传 color，跟随导航文字色
 - **交互反馈的分层规则（B36，2026-12-03）**：inline style 优先级高于一切 CSS 选择器（含 `:hover/:active`），所以基础 paint（按钮/输入框的 background、border）只写在 `<style>` 的 `.dshq-btn`/`.dshq-field` 类规则里，buttonStyle/inputStyle **不得**再写这两个属性；需要特殊外观的覆盖（品牌红主按钮、删除确认红边、limitFlash 背景）才写 inline。想让伪类改变的属性，绝不能出现在 inline 里。
-- `inject: ['slots', 'locale', 'sidebarRight', 'sidebarRightTabs']`；`package.json` 的 `dsh.client.inject` 需含 `@deepseek-ai/dsh-client-locale`、`@deepseek-ai/dsh-client-ui-sidebar-right`、`@deepseek-ai/dsh-client-ui-settings`、`@deepseek-ai/dsh-client-ui-conversation`（激活排序用，不 import 为模块）。
+- `inject: ['slots', 'locale', 'sidebarRight', 'sidebarRightTabs', 'sessions', 'uiConversation', 'connection']`（v0.4.8）；**每一个 inject 项都是激活闸门——缺服务则整个插件不 ACTIVE**，所以只声明真正用到的。`'remote'` 已删：宿主半边由 connection RPC 访问，`ctx.remote` 全文件零调用。`'sessions'`/`'uiConversation'` 供会话提取读取消息，`'connection'` 供 RPC。`package.json` 的 `dsh.client.inject` 需含 `@deepseek-ai/dsh-client-locale`、`@deepseek-ai/dsh-client-connection`、`@deepseek-ai/dsh-client-ui-conversation`、`@deepseek-ai/dsh-client-ui-sidebar-right`、`@deepseek-ai/dsh-client-ui-settings`、`@deepseek-ai/dsh-api-gateway`、`@deepseek-ai/dsh-api-session-controller`（激活排序用，不 import 为模块）。
 - Qdrant REST 封装：统一入口 `apiRequest(method, config, path, payload)`（10 秒 Promise.race 超时，见下），`apiGet` / `apiPost` / `apiPut` / `apiDelete` 都是薄封装；自动带 `api-key` header，错误拼 HTTP 状态 + Qdrant `status.error`。
-- 已用端点：`GET /collections`、`GET /collections/{name}`、`POST /collections/{name}/points/scroll`（limit 10）、`POST /collections/{name}/points/search`（向量搜索）、`PUT /collections/{name}`（建集合）、`DELETE /collections/{name}`（删集合）。
+- 已用端点：`GET /collections`、`GET /collections/{name}`、`POST /collections/{name}/points/scroll`（limit 10）、`POST /collections/{name}/points/search`（向量搜索）、`PUT /collections/{name}`（建集合）、`DELETE /collections/{name}`（删集合）、`POST /collections/{name}/points`（按 id 取点，v0.4.7 起）、`PUT /collections/{name}/points`（会话提取写入，v0.4.8 起）。
 - 超时：`REQUEST_TIMEOUT_MS=10000`；`withTimeout(promise)` 用 Promise.race 强制裁决（setTimeout reject + 成功后清 timer）。**教训：AbortSignal.timeout 在该 webview 中创建了但从不触发，不可依赖**；fetchTimeout() 保留 signal 仅作尽力清理。
 - 网络错误文案定稿（用户拍板，极简一句）：`wrapNetError`——TypeError → 「请检查连接配置」；超时 → 「请求超时（10 秒）：服务器未响应，地址或端口可能有误」。**教训：no-cors 探测对任何 HTTP 应答都算可达，不能区分 CORS 拦截与连不上，已回退；用户偏好一句可行动的话，不解释机制。**
 - Embedding：`embedText(config, text)` 按 `config.embProto` 走三种协议之一（`Authorization: Bearer embKey`），未配置时抛 `NEED_EMB_CONFIG` 由 UI 转提示：
@@ -98,12 +98,18 @@ dsh-qdrant/
 
 ## 四之二、Host 半（index.js）：会话提炼远程服务
 
+> 证据等级：只有「必须写 `static inject`」那条是**真运行时对照实验**（BUGLIST B39）；本节的其余条目是**读 asar 内官方源码静态核对**（行号即为依据），不是跑出来的。改这里之前先按第五节方法复核对应行号，别把静态结论当实证。
+
 - **形态**：零 import 的手写 cordis service（`export default class QdrantExtractService`）。DSH 的 loader 会直接实例化它——cordis-plugin-loader/src/config/entry.ts:233-236 → `ctx.registry.plugin(plugin, config)` → Fiber 的 `isConstructor` 分支 `new runtime.callback(ctx, config)`；**全仓 `instanceof Service` 命中 0 处**，不要求继承官方 `TypertRemoteService`。
-- **必须写 `static inject = ['llm', 'sessions']`**（B39 实证）：cordis 的 reflect get-trap **只对 inject 里声明过的名字返回服务**，否则抛 `cannot get property "llm" without inject`——真运行时对照实验验证过（无 inject 的 fiber 读 `ctx.llm`/`ctx.sessions` 全抛错，有 inject 则正常）。声明还让 fiber 等 LLM 运行时（`ctx.llm`，dsh-llm/src/index.ts:378）与会话存储（`ctx.sessions`，dsh-session/src/index.ts:1172）就位。
-- **远程方法的注册三件套**：原型上的 marker（`@deepseek-ai/dsh-typert-protocol/remote-methods` = 冻结的 `{version:1, methods:[{method, invocation:{kind:'direct'}}]}`）+ 实例上的 `this.typertRemote`（冻结的 `{service, serviceKey, namespace}`）+ `ctx.reflect.provide('qdrantExtract', this)`。网关靠这三样做 source 模式发现（dsh-api-gateway/src/index.ts:891-917）。
-- **客户端不能用 `ctx.remote.qdrantExtract`**：那是**构建期生成**的产物（官方插件 `import type {} from '<pkg>/remote'`），运行期安装的第三方插件拿不到；dsh-api-remotes 只硬编码 32 个官方命名空间（dsh-api-remotes/src/client/index.ts:199-208）。本插件走 **connection RPC**：`ctx.connection.rpc.call('/api', 'qdrantExtract/<method>', { args })`——channel '/api' + endpoint '<namespace>/<method>' + 具名 args 对象，照抄 dsh-api-gateway/src/client/index.ts:452-458。因此 **client.js 的 inject 数组必须有 `'connection'`，package.json 的 `dsh.client.inject` 必须有 `@deepseek-ai/dsh-client-connection`**（官方先例：dsh-client-ui-settings-general）。
+- **必须写 `static inject = ['llm', 'sessions']`**（B39 实证）：cordis 的 reflect get-trap **只对 inject 里声明过的名字返回服务**，否则抛 `cannot get property "llm" without inject`——真运行时对照实验验证过（无 inject 的 fiber 读 `ctx.llm`/`ctx.sessions` 全抛错，有 inject 则正常）。声明还让 fiber 等 LLM 运行时（`ctx.llm`，dsh-llm/src/index.ts:378）与会话存储（`ctx.sessions`，dsh-session/src/index.ts:1172）就位；反过来，缺任一注入服务则整个 host 半 fiber 不 ACTIVE。
+- **远程方法的注册三件套**：原型上的 marker（`@deepseek-ai/dsh-typert-protocol/remote-methods` = 冻结的 `{version:1, methods:[{method, invocation:{kind:'direct'}}]}`）+ 实例上的 `this.typertRemote`（冻结的 `{service, serviceKey, namespace}`）+ `ctx.reflect.provide('qdrantExtract', this)`。网关靠这三样做 source 模式发现（dsh-api-gateway/src/index.ts:891-917）。**`provide` 必须放在构造函数最后**：网关只认 `typertRemote.namespace` 是字符串的服务，先 provide 再绑 typertRemote 会留下一个「已注册但不可发现」的半成品，客户端只看到笼统的 `invocation-unavailable`。
+- **客户端不能用 `ctx.remote.qdrantExtract`**：那是**构建期生成**的产物（官方插件 `import type {} from '<pkg>/remote'`），运行期安装的第三方插件拿不到；dsh-api-remotes 只硬编码 32 个官方命名空间（dsh-api-remotes/src/client/index.ts:199-208）。本插件走 **connection RPC**：`ctx.connection.rpc.call('/api', 'qdrantExtract/<method>', { args })`——channel '/api' + endpoint '<namespace>/<method>' + 具名 args 对象，照抄 dsh-api-gateway/src/client/index.ts:452-458。因此 **client.js 的 inject 数组必须有 `'connection'`，package.json 的 `dsh.client.inject` 必须有 `@deepseek-ai/dsh-client-connection`**（官方先例：dsh-client-ui-settings-general）。客户端要同时认两种「Host 半不可用」：抛出的 `HTTP 404`，以及 HTTP 200 里 `{ok:false}` 信封中的 `not found / unknown endpoint / no active Remote method / invocation-unavailable / 服务装配失败`——两者都转 `EXTRACT_NO_REMOTE` 走手动兜底面板。
 - **模型路由跟随当前会话**：`ctx.sessions.get(sessionId)`（dsh-session/src/index.ts:1455）→ `session.requestHeader()`（同文件:1007）→ `header.config.provider/model`（types.ts:246-248、262、264）。取不到就报错，**绝不退回默认模型**。
-- **方法签名与网关校验逐字对齐**：网关用 `methodParameterNames`（dsh-api-gateway/src/index.ts:1586-1620）从 Host 方法的 JS 源码解析参数名，所以 Host 方法的参数名必须与客户端 args 的键一致（`summarize(sessionId, text)` / `mergePoints(sessionId, candidates)`）。
+- **方法签名与网关校验逐字对齐**：网关用 `methodParameterNames`（dsh-api-gateway/src/index.ts:1586-1620）从 Host 方法的 JS 源码解析参数名，所以 Host 方法的参数名必须与客户端 args 的键一致（`summarize(sessionId, text, signal)` / `mergePoints(sessionId, candidates, signal)`）。**`signal` 必须且只能放在最后一个参数**（同文件:926-938）：网关仅在参数列表以此结尾时注入取消信号，放中间会被判 `gateway/signature-invalid`；它不算业务参数，线上 payload 仍是 `{sessionId, text}`。
+- **超时与取消**：不要用 `AbortSignal.timeout`（不能合并调用方 signal，且 DOMException 不带 code）。用自写的 `deadline(timeoutMs, code)`（对齐 dsh-timeout/src/index.ts:99-121）：AbortController + 带 code 的 Error + `dispose()` 清 timer，在 `finally` 里释放；调用方的 signal 用 `AbortSignal.any([callerSignal, dl.signal])` 合并，用户关面板能立刻中止模型调用。
+- **错误要能被网关带出去**：`error.code` 只有在该错误被认定为 DSH RemoteError 时才透传（dsh-api-gateway/src/index.ts:1516-1529 + dsh-typert-protocol/src/remote-error.ts:40-48，要求 `isDSHRemoteError === true` 且 code 是字符串），否则客户端只收到固定的 `gateway/internal`。所以模型失败统一走 `remoteError(message, 'qdrant-extract/model-failed')`。
+- **输入上限按 UTF-8 字节算**（`Buffer.byteLength`，对齐 dsh-session-title-llm/src/index.ts:247-250）：`MAX_INPUT_BYTES = 200000`。客户端按 48000 **字符**切段，中文一段约 144 KB，仍在上限内；但单条消息不切分，客户端会先做字节预检再发起调用，避免用户白等一轮才被拒。
+- **不传自定义 `purpose`**：官方 purpose 表只声明 `'session-title'`（dsh-llm/src/types.ts:554-558），未声明的字符串会被适配器当传输元数据转发给厂商（dsh-llm-deepseek/src/adapter.ts:124-125）。
 - **改了 index.js 若 UI 无变化**：Host 半是 ESM 模块，`set_plugin false→true` 反复开关可能复用旧模块实例；先重启 DSH 应用再排查。
 
 ## 五、核对 API 契约的方法（改动前必做）
@@ -150,3 +156,7 @@ export ELECTRON_RUN_AS_NODE=1
 - 星系自转是**差速**的（核快缘慢，`SPIN_PERIOD=240` 秒/圈、`SPIN_DIFF=0.05`）：长时间挂着不动（>1 小时）旋臂会缓慢收紧；相位用增量累加 + dt 钳制，切后台标签页回来不会瞬移。
 - 自转速度设 0 只停旋转，星星的闪烁动画仍在跑（重绘循环常驻），文案已按此措辞。
 - 星云默认俯视角较低（`pitch=-0.25`），低角度下自转看起来偏"横向摆动"；把视角往上拖一点更明显。
+- **会话提炼的增量位置以「带文本的消息条数」为单位**（localStorage `dsh-qdrant.extractPos`，sessionId → 条数）：原地编辑一条已提取过的消息不会被重新提炼——位置只往前走，回去改旧消息不会被看到的。要重提就手工清掉该 sessionId 的位置记录再看全量。
+- **幂等写入的前提是「要点逐字相同」**：点 id = UUIDv5(`session-extract:<content>`)，模型两次给出措辞不同的同一件事会写成两个点。这不是 bug，是模型侧去重能力的问题；要硬去重得在客户端做语义聚类，目前没做。
+- **跨标签页/多窗口并发无同步**：增量位置存在 localStorage，没有版本号也没有锁。两个 DSH 窗口同时提炼同一会话会各自读到旧位置、重复写入（幂等能挡住逐字相同的点，挡不住措辞差异）。
+- 会话提炼**只在本机装了 Host 半（index.js）时可用**：Host 半缺失或装配失败会退回手动面板（把会话文本+提示词拼好交给助手）。`npm` 装的包与本地 link 都含 index.js，所以一般不会遇到；只有手工裁过包的情况才需要这条。

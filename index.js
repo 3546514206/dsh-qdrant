@@ -8,6 +8,11 @@
  *   summarize(sessionId, text)         -> one point per line, at most 10 lines
  *   mergePoints(sessionId, candidates) -> one point per line, at most 20 lines
  *
+ * The two data methods take a trailing `signal` parameter, which the Gateway
+ * injects as the cancellation signal (it is not a business argument, so the
+ * wire payload still carries exactly { sessionId, text } /
+ * { sessionId, candidates }).
+ *
  * ZERO-IMPORT DESIGN -- why there is no `import` statement in this file:
  * The plugin checkout is a plain directory linked into the DSH profile. Node's
  * ESM resolver follows the module's realpath and walks node_modules upward
@@ -22,7 +27,7 @@
  *   - typert remote binding         (dsh-typert-protocol/src/index.ts:236-247):
  *       root 'invocation' accessor (:272-275) + frozen
  *       { service, serviceKey, namespace } object on `this.typertRemote`.
- *   - prototype Remote-method marker (same file :446-479): a configurable own
+ *   - prototype Remote-method marker (same file :446-476): a configurable own
  *       property under the '@deepseek-ai/dsh-typert-protocol/remote-methods'
  *       key, frozen { version: 1, methods: [...] } with one frozen
  *       { method, invocation: { kind: 'direct' } } entry per endpoint.
@@ -33,11 +38,13 @@
  *
  * Model routing follows the active conversation: the session's latest logged
  * `request/header` event carries { provider, model } in `config`
- * (dsh-session/src/index.ts:1007-1020; capture pattern from
+ * (dsh-session/src/index.ts:1000-1016; capture pattern from
  * dsh-session-title/src/index.ts:470-471, the resolveRoute fallback of
  * dsh-session-title-llm/src/index.ts:184-195).
  *
- * Full evidence trail: .tmp/host-impl/VERIFY.md
+ * Evidence: BUGLIST.md entry B39 (inject visibility, proved on the real cordis
+ * runtime) and AGENTS.md section "四之二" (the host-half contract). `.tmp/` is
+ * gitignored scratch space and is not part of the deliverable.
  */
 
 // Global-registry coordination symbol; mirrors cordis/src/utils.ts (all cordis
@@ -53,8 +60,14 @@ const NAMESPACE = 'qdrantExtract'
 const CALL_TIMEOUT_MS = 60_000
 /** Output token cap for the auxiliary call; 20 short lines fit comfortably. */
 const MAX_OUTPUT_TOKENS = 2048
-/** Hard input guard, independent of the client-side 48 000-char chunking. */
-const MAX_INPUT_CHARS = 200_000
+/**
+ * Hard input guard, independent of the client-side 48 000-char chunking.
+ * Counted in UTF-8 bytes like the official guard
+ * (dsh-session-title-llm/src/index.ts:247-250 uses Buffer.byteLength): one
+ * 48 000-char Chinese chunk is ~144 KB, so 200 KB leaves headroom while still
+ * rejecting pathological input before it reaches the model.
+ */
+const MAX_INPUT_BYTES = 200_000
 const MAX_SUMMARY_POINTS = 10
 const MAX_MERGED_POINTS = 20
 
@@ -87,6 +100,40 @@ function requireText(name, value) {
 }
 
 /**
+ * Build an error the Gateway can carry to the client with a stable code.
+ * The Gateway's rpcFailure (dsh-api-gateway/src/index.ts:1516-1529) only
+ * forwards `error.code` when the error looks like a DSH RemoteError
+ * (dsh-typert-protocol/src/remote-error.ts:40-48), which requires the
+ * `isDSHRemoteError` flag.
+ */
+function remoteError(message, code) {
+  const error = new Error(message)
+  error.isDSHRemoteError = true
+  error.code = code
+  return error
+}
+
+/**
+ * Deadline for one auxiliary LLM call. Mirrors the official helper
+ * (dsh-timeout/src/index.ts:99-121 `deadline`): the timer aborts with an
+ * error carrying a stable code, the caller's signal is merged in, and the
+ * timer is always released. `AbortSignal.timeout` is deliberately not used:
+ * it cannot merge a caller signal, and its DOMException carries no code.
+ */
+function deadline(timeoutMs, code) {
+  const controller = new AbortController()
+  const timer = setTimeout(() => {
+    const error = new Error(`${code} after ${timeoutMs}ms`)
+    error.code = code
+    controller.abort(error)
+  }, timeoutMs)
+  return {
+    signal: controller.signal,
+    dispose() { clearTimeout(timer) },
+  }
+}
+
+/**
  * Capture the model route of the active conversation. Returns
  * `{ provider, model }` from the session's latest logged request header, or
  * throws the client-visible NO_ROUTE_MESSAGE error.
@@ -116,9 +163,10 @@ function assertTerminalFinish(finish) {
   if (finish.kind === 'tool-calls') throw new Error('qdrantExtract: 模型返回了意外的工具调用')
   if (finish.kind === 'error' || finish.kind === 'aborted') {
     const failure = finish.failure ?? {}
-    const error = new Error(failure.message ?? 'qdrantExtract: 模型调用失败')
-    if (failure.code !== undefined) error.code = failure.code
-    throw error
+    throw remoteError(
+      failure.message ?? 'qdrantExtract: 模型调用失败',
+      'qdrant-extract/model-failed',
+    )
   }
   throw new Error(`qdrantExtract: 未知的模型结束原因 ${String(finish.kind)}`)
 }
@@ -165,7 +213,10 @@ export default class QdrantExtractService {
    *
    * Declaring them also makes the fiber wait until the LLM runtime
    * (`ctx.llm`, dsh-llm/src/index.ts:378) and the session store
-   * (`ctx.sessions`, dsh-session/src/index.ts:1172) actually exist.
+   * (`ctx.sessions`, dsh-session/src/index.ts:1172) actually exist -- and it
+   * doubles as the activation gate: if either service is missing this fiber
+   * never becomes ACTIVE, so the whole host half stays dormant and the client
+   * gets `gateway/invocation-unavailable` rather than a hang.
    */
   static inject = ['llm', 'sessions']
 
@@ -188,7 +239,6 @@ export default class QdrantExtractService {
         enumerable: false,
         value: { associate: SERVICE_KEY, property: 'ctx' },
       })
-      ctx.reflect.provide(SERVICE_KEY, this)
       // --- typert remote binding (dsh-typert-protocol/src/index.ts:236-247) ---
       // Root 'invocation' accessor, verbatim semantics of :272-275: the first
       // Remote service in a tree makes ctx.invocation read as undefined outside
@@ -201,11 +251,30 @@ export default class QdrantExtractService {
         serviceKey: SERVICE_KEY,
         namespace: NAMESPACE,
       })
+      // Register last: if anything above throws, the service must not be left
+      // in the store half-registered. The Gateway only discovers services
+      // whose `typertRemote.namespace` is a string, so a half-registered
+      // service would be invisible and the client would only see a generic
+      // "no active Remote method exports this endpoint".
+      ctx.reflect.provide(SERVICE_KEY, this)
     } catch (error) {
       this.assemblyError = error
-      // console.warn, not console.error: this is a degraded feature, not a
-      // broken plugin, and the host log should not imply otherwise.
-      console.warn('[dsh-qdrant] qdrantExtract service assembly failed:', error)
+      // A degraded feature, not a broken plugin: the host log should not imply
+      // otherwise. Use the host logger when available so the failure lands in
+      // the structured log instead of stdout. Reading `ctx.logger` is itself
+      // guarded: cordis' reflect get-trap throws for names that are not
+      // injectable here, and that throw must not replace the real cause.
+      let logger = null
+      try {
+        logger = ctx.logger
+      } catch (ignored) {
+        logger = null
+      }
+      if (logger && typeof logger.warn === 'function') {
+        logger.warn('[dsh-qdrant] qdrantExtract service assembly failed:', error)
+      } else {
+        console.warn('[dsh-qdrant] qdrantExtract service assembly failed:', error)
+      }
     }
   }
 
@@ -224,16 +293,25 @@ export default class QdrantExtractService {
 
   /**
    * Extract long-term-worthy points from one conversation chunk.
+   *
+   * `signal` must stay the LAST parameter: the Gateway only injects the
+   * cancellation signal when the parsed parameter list ends with it
+   * (dsh-api-gateway/src/index.ts:926-938); a `signal` in any other position
+   * is rejected as `gateway/signature-invalid`. When present it is not a
+   * business argument, so the wire payload still carries exactly
+   * `{ sessionId, text }`.
+   *
    * @param sessionId - active conversation id (follows the client's session).
    * @param text - conversation chunk (client chunks at 48 000 characters).
+   * @param signal - Gateway-injected cancellation signal (optional).
    * @returns plain multiline string, one point per line, at most 10 lines.
    */
-  async summarize(sessionId, text) {
+  async summarize(sessionId, text, signal) {
     this.requireAssembly()
     requireText('sessionId', sessionId)
     const input = requireText('text', text)
     const lines = normalizeLlmLines(
-      await this.generatePoints(sessionId, SUMMARIZE_SYSTEM, input),
+      await this.generatePoints(sessionId, SUMMARIZE_SYSTEM, input, signal),
       MAX_SUMMARY_POINTS,
     )
     if (lines.length === 0) throw new Error('qdrantExtract: 模型没有返回有效要点')
@@ -242,16 +320,20 @@ export default class QdrantExtractService {
 
   /**
    * Merge deduplicated point candidates from all chunks of one session.
+   *
+   * `signal` must stay the LAST parameter -- see `summarize` for the reason.
+   *
    * @param sessionId - active conversation id.
    * @param candidates - candidate points joined with '\n'.
+   * @param signal - Gateway-injected cancellation signal (optional).
    * @returns plain multiline string, one point per line, at most 20 lines.
    */
-  async mergePoints(sessionId, candidates) {
+  async mergePoints(sessionId, candidates, signal) {
     this.requireAssembly()
     requireText('sessionId', sessionId)
     const input = requireText('candidates', candidates)
     const lines = normalizeLlmLines(
-      await this.generatePoints(sessionId, MERGE_SYSTEM, input),
+      await this.generatePoints(sessionId, MERGE_SYSTEM, input, signal),
       MAX_MERGED_POINTS,
     )
     if (lines.length === 0) throw new Error('qdrantExtract: 模型没有返回有效要点')
@@ -265,41 +347,55 @@ export default class QdrantExtractService {
    * with a frozen options object carrying `...call.config`, and text-only
    * stream assembly over text-delta chunks.
    */
-  async generatePoints(sessionId, system, input) {
-    if (input.length > MAX_INPUT_CHARS) {
-      throw new Error(`qdrantExtract: 输入超过 ${MAX_INPUT_CHARS} 字符上限`)
+  async generatePoints(sessionId, system, input, callerSignal) {
+    const bytes = Buffer.byteLength(input, 'utf8')
+    if (bytes > MAX_INPUT_BYTES) {
+      throw new Error(`qdrantExtract: 输入超过 ${MAX_INPUT_BYTES} 字节上限`)
     }
     const route = resolveSessionRoute(this.ctx, sessionId)
-    const signal = AbortSignal.timeout(CALL_TIMEOUT_MS)
-    const call = await this.ctx.llm.prepareCall(
-      { provider: route.provider, model: route.model, maxTokens: MAX_OUTPUT_TOKENS },
-      signal,
-    )
-    const options = Object.freeze({
-      ...call.config,
-      // Hand-rolled createUserMessage equivalent
-      // (dsh-llm/src/message.ts:246-256): frozen user message with a fresh id.
-      messages: [{
-        role: 'user',
-        id: crypto.randomUUID(),
-        content: [{ type: 'text', text: input }],
-        source: { kind: 'qdrant-session-extract' },
-      }],
-      system,
-      sessionId,
-      purpose: 'session-extract',
-      signal,
-    })
-    let text = ''
-    let finish
-    for await (const chunk of call.stream(options)) {
+    const dl = deadline(CALL_TIMEOUT_MS, 'qdrant-extract/call-timeout')
+    try {
+      // The Gateway-injected cancellation signal and our own deadline are
+      // merged, so closing the client side aborts the model call instead of
+      // leaving it to burn the full timeout.
+      const signal = callerSignal
+        ? AbortSignal.any([callerSignal, dl.signal])
+        : dl.signal
+      const call = await this.ctx.llm.prepareCall(
+        { provider: route.provider, model: route.model, maxTokens: MAX_OUTPUT_TOKENS },
+        signal,
+      )
+      const options = Object.freeze({
+        ...call.config,
+        // Hand-rolled createUserMessage equivalent
+        // (dsh-llm/src/message.ts:246-256): frozen user message with a fresh id.
+        messages: [{
+          role: 'user',
+          id: crypto.randomUUID(),
+          content: [{ type: 'text', text: input }],
+          source: { kind: 'qdrant-session-extract' },
+        }],
+        system,
+        sessionId,
+        // No `purpose`: the official purpose map
+        // (dsh-llm/src/types.ts:554-558) only declares 'session-title', and an
+        // undeclared custom string would be forwarded to the provider as
+        // transport metadata (dsh-llm-deepseek/src/adapter.ts:124-125).
+        signal,
+      })
+      let text = ''
+      let finish
+      for await (const chunk of call.stream(options)) {
+        signal.throwIfAborted()
+        if (chunk.type === 'text-delta') text += chunk.text
+        else if (chunk.type === 'finish') finish = chunk.reason
+      }
       signal.throwIfAborted()
-      if (chunk.type === 'text-delta') text += chunk.text
-      else if (chunk.type === 'finish') finish = chunk.reason
+      assertTerminalFinish(finish)
+      return text
+    } finally {
+      dl.dispose()
     }
-    signal.throwIfAborted()
-    assertTerminalFinish(finish)
-    return text
   }
 }
 

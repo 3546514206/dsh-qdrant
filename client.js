@@ -1,7 +1,7 @@
 window.__ModuleLoader__.load({
   id: '@setsunayang/dsh-qdrant',
   factory(require) {
-    console.log('[dsh-qdrant] client build 20261205-61 (review fixes)');
+    console.log('[dsh-qdrant] client build 20261206-63 (extract toast)');
     const React = require('react');
     const h = React.createElement;
 
@@ -54,7 +54,7 @@ window.__ModuleLoader__.load({
       storageNote: '连接信息仅保存在本机的 DSH 客户端存储中。注意：本机其他程序或同源页面代码理论上可读取该存储，请勿在共享或不受信任的环境使用。',
       collections: '集合',
       refresh: '刷新',
-      loading: '加载中…（build 20261205-61）',
+      loading: '加载中…（build 20261206-63）',
       empty: '服务器上还没有集合。',
       fetchFail: '加载失败',
       backToList: '返回集合列表',
@@ -156,8 +156,11 @@ window.__ModuleLoader__.load({
       extractDialogClose: '取消',
       extractResultOk: '已写入 {ok} 条到 {name}。',
       extractResultPartial: '写入 {ok} 条成功、{fail} 条失败（{name}）：',
+      extractRetry: '重试失败的 {n} 条',
+      extractNeedsEmb: 'Embedding 服务未配置，已打开配置向导；配置好后再点重试。',
+      extractTooLong: '有一条消息太长（{n} 字节），超过提炼服务上限，请先在对话里精简这条消息再提取。',
       extractFallbackTitle: '这台 DSH 没有会话提炼服务',
-      extractFallbackBody: '下面是本次要提炼的会话内容和提示词。把它们复制到对话里，让助手按提示词给出要点；要点拿到后可回到这里手动写入。',
+      extractFallbackBody: '下面是本次要提炼的会话内容和提示词。把它们复制到对话里，让助手按提示词给出要点；要点拿到后可以直接让助手写进这个集合。',
       extractFallbackPromptLabel: '提示词',
       extractFallbackTextLabel: '会话内容',
     };
@@ -202,7 +205,7 @@ window.__ModuleLoader__.load({
       storageNote: 'Connection info is stored locally in this DSH client only. Note: other local programs or same-origin page code can in theory read it — avoid shared or untrusted environments.',
       collections: 'Collections',
       refresh: 'Refresh',
-      loading: 'Loading… (build 20261205-61)',
+      loading: 'Loading… (build 20261206-63)',
       empty: 'No collections on this server yet.',
       fetchFail: 'Failed to load',
       backToList: 'Back to collections',
@@ -304,8 +307,11 @@ window.__ModuleLoader__.load({
       extractDialogClose: 'Cancel',
       extractResultOk: 'Wrote {ok} points to {name}.',
       extractResultPartial: 'Wrote {ok} points, {fail} failed ({name}):',
+      extractRetry: 'Retry the {n} failed',
+      extractNeedsEmb: 'The embedding service is not configured; the setup wizard is open. Configure it, then retry.',
+      extractTooLong: 'One message is too long ({n} bytes) for the summarizer. Shorten that message in the chat, then extract again.',
       extractFallbackTitle: 'No session summarizer on this DSH',
-      extractFallbackBody: 'Below is the session text and the prompt for this extraction. Paste both into the chat and let the assistant produce the points; you can then write them here manually.',
+      extractFallbackBody: 'Below is the session text and the prompt for this extraction. Paste both into the chat and let the assistant produce the points; you can then ask the assistant to write them into this collection.',
       extractFallbackPromptLabel: 'Prompt',
       extractFallbackTextLabel: 'Session text',
     };
@@ -589,7 +595,27 @@ window.__ModuleLoader__.load({
     const EXTRACT_POS_KEY = 'dsh-qdrant.extractPos'; // sessionId -> extracted message count
     const EXTRACT_SEGMENT_MAX = 48000;               // chars per summarize call
     const EXTRACT_POINT_MAX = 20;                    // hard cap after merge
-    const EXTRACT_TIMEOUT_MS = 60000;                // one model call budget
+    const EXTRACT_TIMEOUT_MS = 75000;                // client backstop; the Host deadline is 60s
+    // The Host half refuses an input larger than this (UTF-8 bytes). The client
+    // chunks at 48 000 CHARACTERS, so one Chinese-heavy chunk stays far below
+    // it, but a single message is never split (see segmentExtractText) and can
+    // exceed the limit on its own -- checked up front so the user gets a
+    // readable reason instead of a Host-side rejection after a long wait.
+    const EXTRACT_HOST_MAX_BYTES = 200000;
+    // How long the transient extraction toast stays on screen before it
+    // dismisses itself (see extractToast / the auto-dismiss effect). 6s covers
+    // one comfortable read of a single line ("Wrote N points"), long enough to
+    // register and short enough that it never becomes furniture over the sky.
+    // An error gets a little longer: its copy is a sentence, not a fragment.
+    //
+    // A run that LEFT FAILED POINTS does not auto-dismiss at all. That toast is
+    // the only way back to those points: the extraction position has already
+    // advanced (an ok>0 run moves it), so re-clicking Extract answers "nothing
+    // new" and the failure list plus its retry link would be gone for good.
+    // Todo-style information may be dismissed by the user or by any other
+    // action, never by a timer.
+    const EXTRACT_TOAST_MS = 6000;
+    const EXTRACT_TOAST_ERROR_MS = 10000;
     // Role labels are model-facing text, not UI copy: they ride the prompt as
     // written, so they stay out of the locale dictionaries (the reply language
     // follows the session, not the client language).
@@ -884,7 +910,16 @@ window.__ModuleLoader__.load({
       }
       const failure = answer.error;
       const message = failure && (failure.message || failure.code);
-      throw new Error(message ? String(message) : '提炼服务调用失败');
+      // The Gateway answers a claimed-but-broken endpoint with HTTP 200 and an
+      // {ok:false} envelope, so "the Host half is not usable" can arrive here
+      // as well as as a thrown 404. Both mean the same thing to the caller:
+      // hand over the manual material instead of showing an English gateway
+      // code. `服务装配失败` is our own assembly guard (index.js requireAssembly).
+      const text = message ? String(message) : '';
+      if (/HTTP 404|not found|unknown endpoint|no active Remote method|invocation-unavailable|服务装配失败/.test(text)) {
+        throw new Error('EXTRACT_NO_REMOTE');
+      }
+      throw new Error(text || '提炼服务调用失败');
     }
 
     function withExtractTimeout(promise, label) {
@@ -1149,6 +1184,15 @@ window.__ModuleLoader__.load({
     const nebulaCache = {
       data: null, name: '', autoStarted: false,
       phase: 'idle', streaming: false, progress: 0, error: null,
+      // Session-extraction state (openspec nebula-session-extract). It lives
+      // here for the same reason the load state does: the flow can outlive the
+      // view instance (the model round-trip and the write loop keep running
+      // after a tab switch), and a dialog or a result that dies with the old
+      // instance looks exactly like "the button did nothing" (BUGLIST B06).
+      extractState: {
+        extracting: false, dialog: null, progress: null,
+        result: null, error: null, notice: null, fallback: null,
+      },
     };
     // The currently mounted NebulaView registers its state setters here so a
     // load started on an earlier mount keeps updating the visible view.
@@ -3512,6 +3556,16 @@ window.__ModuleLoader__.load({
         setLimitText(String(Math.min(stored, quota)));
       }, [config.nebulaMaxPoints, config.nebulaPoints]);
 
+      // Session-extraction state (openspec nebula-session-extract). One object
+      // so the whole flow can travel through the nebulaNotify bridge as a
+      // patch -- the same road the data and the search hits take (BUGLIST B06):
+      // the model round-trip and the write loop keep running after a tab
+      // switch, so a dialog or a result that only lived in the old instance
+      // would read as "the button did nothing".
+      const [extractState, setExtractState] = React.useState(
+        () => Object.assign({}, nebulaCache.extractState),
+      );
+
       // Liveness flag for this instance: React drops writes to a component that
       // is no longer mounted, so commit() must know whether the local setter is
       // still alive before using it as a fallback. True from the first render
@@ -3524,7 +3578,14 @@ window.__ModuleLoader__.load({
       // one that started the load.
       React.useEffect(() => {
         aliveRef.current = true;
-        const mine = { setPhase, setProgress, setStreaming, setLoadError, setNebulaData: setData, setNebulaHits: setHitIds, setNebulaSearchError: setSearchError };
+        const mine = {
+          setPhase, setProgress, setStreaming, setLoadError,
+          setNebulaData: setData, setNebulaHits: setHitIds, setNebulaSearchError: setSearchError,
+          // Extraction state: the bridge setter applies a patch, so a flow that
+          // started on an earlier mount still drives the dialog, the progress
+          // and the result of the view that is mounted now.
+          setExtractState: (patch) => setExtractState((prev) => Object.assign({}, prev, patch)),
+        };
         nebulaNotify = mine;
         // Clear the bridge only if it is still ours: when the host swaps views
         // the new instance may already have registered itself, and nulling its
@@ -3547,7 +3608,59 @@ window.__ModuleLoader__.load({
         else if (aliveRef.current) setSearchError(v);
       };
 
+      // Extraction state travels the same road as the data: a model round-trip
+      // or a write loop started on an earlier mount must still update the
+      // dialog / result of the view that is mounted now. With no mounted
+      // instance the patch only lands in the cache, and the next mount picks
+      // it up as its initial state.
+      const uExtract = (patch) => {
+        Object.assign(nebulaCache.extractState, patch);
+        if (nebulaNotify && nebulaNotify.setExtractState) nebulaNotify.setExtractState(patch);
+        else if (aliveRef.current) setExtractState((prev) => Object.assign({}, prev, patch));
+      };
+
+      // Dismiss the transient extraction toast (result / notice / error). It is
+      // a "that just happened" hint, not view state: every action that changes
+      // what the sky shows, and every tab switch, retires it. The three fields
+      // are cleared together because the toast renders exactly one of them
+      // (error > notice > result).
+      //
+      // Early return when all three are already empty: this runs at the top of
+      // several handlers that fire on every click, and an unconditional patch
+      // would spray a setState + a nebulaCache write (and a bridge call) per
+      // click for no visible change.
+      const clearExtractToast = () => {
+        const st = nebulaCache.extractState;
+        if (st.error === null && st.notice === null && st.result === null) return;
+        uExtract({ error: null, notice: null, result: null });
+      };
+
+      // A one-shot toast belongs to "the action that just ran". Returning to
+      // this tab is not that moment any more, so the toast starts from a clean
+      // slate on every mount instead of resurrecting from the cache.
+      //
+      // EXCEPT when the last run left failed points: that list is the only way
+      // back to them (the position already advanced, so "Extract" answers
+      // "nothing new"), and a glance at the conversation would destroy it. It
+      // also never auto-dismisses (see the effect below) and carries a close
+      // link instead. The sessionId check keeps a failure list from one
+      // conversation out of another one's view.
+      React.useEffect(() => {
+        const st = nebulaCache.extractState;
+        const keepFailed = st.result !== null
+          && st.result.failed.length > 0
+          && (typeof st.result.sessionId !== 'string' || st.result.sessionId === sessionId);
+        if (keepFailed) {
+          if (st.error !== null || st.notice !== null) uExtract({ error: null, notice: null });
+          return;
+        }
+        clearExtractToast();
+      }, []);
+
       const loadCollection = React.useCallback(async (collectionNames, explicitLimit) => {
+        // A load replaces the sky, so the previous run's toast is stale by the
+        // time the first chunk lands. Retire it before doing any work.
+        clearExtractToast();
         const names = Array.isArray(collectionNames)
           ? collectionNames.filter((x) => typeof x === 'string' && x !== '')
           : (collectionNames ? [collectionNames] : []);
@@ -3975,6 +4088,12 @@ window.__ModuleLoader__.load({
       }, [config.baseUrl, config.token, limit]);
 
       const commitLimit = () => {
+        // Deliberately does NOT clear the toast here. This runs on every blur —
+        // including the blur caused by mousedown on a button inside the toast —
+        // and clearing first would remove the toast before mouseup, so the
+        // click never lands and the user sees "Retry did nothing". The real
+        // dismissal happens inside loadCollection, which only runs when the
+        // amount actually changed.
         // Toolbar value = per-load amount; it cannot exceed the quota set on
         // the settings page. Persisted (user decision): the nebula rendering
         // is cross-session, so the count follows the same lifecycle instead of
@@ -4044,6 +4163,9 @@ window.__ModuleLoader__.load({
       }, [collections, sel, loadCollection]);
 
       const runSearch = async () => {
+        // Searching paints a new glow over the sky: the extraction toast from
+        // the previous action would be talking about a different moment.
+        clearExtractToast();
         if (query.trim() === '' || searching || sel.length === 0) return;
         // No embedding service yet: open the wizard instead of searching.
         if (config.embUrl.trim() === '' || config.embModel.trim() === '') { setEmbWizardOpen(true); return; }
@@ -4108,21 +4230,43 @@ window.__ModuleLoader__.load({
         }
       };
 
-      // ---- session extraction state (openspec nebula-session-extract) ----
-      // Short in-view flow: assembling, one model round-trip, one dialog, one
-      // serial write loop. Local state, NOT the nebulaNotify bridge: the bridge
-      // exists for loads that outlive their instance (they keep running after a
-      // tab switch); an extraction that gets unmounted mid-write still finishes
-      // its writes and still records the position (the promise chain does not
-      // depend on the component), only the progress display dies with the
-      // instance. Bridging it would mean persisting dialog/points state for a
-      // flow that always finishes in seconds.
-      const [extracting, setExtracting] = React.useState(false);
-      const [extractDialog, setExtractDialog] = React.useState(null);
-      const [extractProgress, setExtractProgress] = React.useState(null);
-      const [extractResult, setExtractResult] = React.useState(null);
-      const [extractError, setExtractError] = React.useState(null);
-      const [extractFallback, setExtractFallback] = React.useState(null);
+      // ---- session extraction flow (openspec nebula-session-extract) ----
+      // Short flow: assembling, one model round-trip, one dialog, one serial
+      // write loop. The state itself lives in `extractState` (declared next to
+      // the bridge, so it can travel through nebulaNotify) -- see the comment
+      // there for why it must not stay in a component-local setter.
+      const { extracting, dialog: extractDialog, progress: extractProgress,
+        result: extractResult, error: extractError, notice: extractNotice,
+        fallback: extractFallback } = extractState;
+      // Auto-dismiss for the extraction toast. Nothing here is "view state":
+      // the toast reports the run that just finished, so it retires itself.
+      // A retry produces a NEW result object, which re-runs this effect and
+      // restarts the countdown for the fresh outcome -- that is intended.
+      // Hovering pauses it (toastHover) so a sentence stays readable; leaving
+      // restarts the full interval instead of resuming a partly spent one.
+      //
+      // Three cases get NO timer:
+      //   - a result with failed points: it is a todo, not a report (the
+      //     retry link lives there and the position already advanced);
+      //   - a write in flight (extractProgress): the old result is about to be
+      //     replaced, and a timer firing mid-retry would blink the toast out
+      //     and back;
+      //   - hover (above).
+      const [toastHover, setToastHover] = React.useState(false);
+      React.useEffect(() => {
+        if (extractError === null && extractNotice === null && extractResult === null) {
+          // The toast can disappear under the pointer (another action retires
+          // it) without the browser firing mouseleave; clear the stale flag or
+          // the NEXT toast would be pinned open.
+          if (toastHover) setToastHover(false);
+          return undefined;
+        }
+        if (toastHover || extractProgress !== null) return undefined;
+        if (extractResult !== null && extractResult.failed.length > 0) return undefined;
+        const ms = extractError !== null ? EXTRACT_TOAST_ERROR_MS : EXTRACT_TOAST_MS;
+        const timer = setTimeout(clearExtractToast, ms);
+        return () => clearTimeout(timer);
+      }, [extractError, extractNotice, extractResult, extractProgress, toastHover]);
       // Message count drives the button's disabled state. Subscribing to the
       // chat source is also what ACTIVATES the target for this session
       // (conversation/assembly.ts:45): without a subscriber getSnapshot() may
@@ -4154,19 +4298,30 @@ window.__ModuleLoader__.load({
         // Same guard as runSearch: no embedding service means the write half can
         // never succeed, so the wizard opens BEFORE any model call or dialog.
         if (config.embUrl.trim() === '' || config.embModel.trim() === '') { setEmbWizardOpen(true); return; }
-        setExtractError(null); setExtractResult(null); setExtractFallback(null);
+        uExtract({ error: null, result: null, fallback: null, notice: null });
         const collection = sel[0];
         const positions = readExtractPos();
         const recorded = positions[sessionId];
         const collected = collectSessionText(sessionId, typeof recorded === 'number' ? recorded : -1);
-        if (collected === null) { setExtractError(t('extractSessionUnreadable')); return; }
-        if (collected.total === 0) { setExtractError(t('extractNoMessages')); return; }
+        if (collected === null) { uExtract({ error: t('extractSessionUnreadable') }); return; }
+        if (collected.total === 0) { uExtract({ error: t('extractNoMessages') }); return; }
         // A recorded position at the end of the session is the "nothing new"
         // case the spec calls out: say so instead of feeding the model an empty
-        // string (which comes back as an empty or invent-a-point answer).
-        if (collected.messages.length === 0) { setExtractError(t('extractNoNew')); return; }
+        // string (which comes back as an empty or invent-a-point answer). This
+        // is a normal state, not a failure, so it wears the notice channel.
+        if (collected.messages.length === 0) { uExtract({ notice: t('extractNoNew') }); return; }
         const segments = segmentExtractText(collected.messages);
-        setExtracting(true);
+        // One message is never split, so a single over-long turn can exceed the
+        // Host input cap. Say which limit was hit instead of letting the model
+        // call fail after a long wait.
+        for (let i = 0; i < segments.length; i++) {
+          const bytes = utf8Bytes(segments[i]).length;
+          if (bytes > EXTRACT_HOST_MAX_BYTES) {
+            uExtract({ error: xt(t, 'extractTooLong', { n: bytes }) });
+            return;
+          }
+        }
+        uExtract({ extracting: true });
         try {
           const remote = extractRemote();
           if (remote === null) throw new Error('EXTRACT_NO_REMOTE');
@@ -4190,19 +4345,24 @@ window.__ModuleLoader__.load({
                 merged = null;
               }
             }
-            points = merged !== null && merged.length > 0 ? merged : candidates;
+            // An answered merge is authoritative even when it is empty: falling
+            // back to the candidates would resurrect exactly the duplicates the
+            // merge just rejected.
+            points = merged !== null ? merged : candidates;
             points = dedupePoints(points, EXTRACT_POINT_MAX);
           } else {
             points = dedupePoints(candidates, EXTRACT_POINT_MAX);
           }
-          if (points.length === 0) { setExtractError(t('extractEmpty')); return; }
-          setExtractDialog({
-            sessionId: sessionId,
-            collection: collection,
-            points: points,
-            total: collected.total,
-            from: collected.from,
-            newCount: collected.messages.length,
+          if (points.length === 0) { uExtract({ error: t('extractEmpty') }); return; }
+          uExtract({
+            dialog: {
+              sessionId: sessionId,
+              collection: collection,
+              points: points,
+              total: collected.total,
+              from: collected.from,
+              newCount: collected.messages.length,
+            },
           });
         } catch (e) {
           // A missing Host half is not a user error: the fallback hands over the
@@ -4211,13 +4371,51 @@ window.__ModuleLoader__.load({
           // failure must reach the user as an error, not as a panel that says
           // "your DSH is too old".
           if (e && e.message === 'EXTRACT_NO_REMOTE') {
-            setExtractFallback({ prompt: EXTRACT_PROMPT, text: formatExtractText(collected.messages) });
+            uExtract({ fallback: { prompt: EXTRACT_PROMPT, text: formatExtractText(collected.messages) } });
           } else {
-            setExtractError((e && e.message) || String(e));
+            uExtract({ error: (e && e.message) || String(e) });
           }
         } finally {
-          setExtracting(false);
+          uExtract({ extracting: false });
         }
+      };
+
+      // Shared write loop: one embedding call plus one upsert per point, serial.
+      // Both the confirm path and the retry path go through it, so a retried
+      // point is written exactly the way a first attempt would be.
+      const writePoints = async (collection, points, writeCfg) => {
+        const failed = [];
+        let ok = 0;
+        uExtract({ progress: { done: 0, total: points.length } });
+        for (let i = 0; i < points.length; i++) {
+          const point = points[i];
+          try {
+            const vector = await embedText(writeCfg, point);
+            const id = await extractPointId(point);
+            const payload = { content: point, source: 'session-extract', timestamp: new Date().toISOString() };
+            await apiRequest('PUT', writeCfg, '/collections/' + encodeURIComponent(collection) + '/points',
+              { points: [{ id: id, vector: vector, payload: payload }] });
+            ok++;
+          } catch (e) {
+            // The embedding service vanishing mid-write is not a per-point
+            // failure: open the wizard once and mark the rest as pending,
+            // instead of listing the raw sentinel code for every remaining
+            // point (AGENTS.md: every embedding entry point must route to the
+            // wizard).
+            if (e && e.message === 'NEED_EMB_CONFIG') {
+              setEmbWizardOpen(true);
+              const reason = t('extractNeedsEmb');
+              for (let k = i; k < points.length; k++) failed.push({ content: points[k], message: reason });
+              break;
+            }
+            // Keep the content together with its error: a partial failure must
+            // show what did not get in, otherwise the only copy is the user's
+            // memory.
+            failed.push({ content: point, message: (e && e.message) || String(e) });
+          }
+          uExtract({ progress: { done: i + 1, total: points.length } });
+        }
+        return { ok: ok, failed: failed };
       };
 
       const confirmExtract = async () => {
@@ -4226,67 +4424,139 @@ window.__ModuleLoader__.load({
         // Read the config once, at confirm time: the wizard's save (or a
         // settings edit while the dialog was open) must be honoured, and the
         // write must not be pinned to the config captured when the view first
-        // rendered.
+        // rendered. Re-check it too — this is the moment the write starts, and
+        // the entry guard ran before the model call.
         const writeCfg = readConfig();
-        const failed = [];
-        let ok = 0;
-        setExtractProgress({ done: 0, total: job.points.length });
-        for (let i = 0; i < job.points.length; i++) {
-          const point = job.points[i];
-          try {
-            const vector = await embedText(writeCfg, point);
-            const id = await extractPointId(point);
-            const payload = { content: point, source: 'session-extract', timestamp: new Date().toISOString() };
-            await apiRequest('PUT', writeCfg, '/collections/' + encodeURIComponent(job.collection) + '/points',
-              { points: [{ id: id, vector: vector, payload: payload }] });
-            ok++;
-          } catch (e) {
-            // Keep the content together with its error: a partial failure must
-            // show what did not get in, otherwise the only copy is the user's
-            // memory.
-            failed.push({ content: point, message: (e && e.message) || String(e) });
-          }
-          setExtractProgress({ done: i + 1, total: job.points.length });
-        }
+        if (writeCfg.embUrl.trim() === '' || writeCfg.embModel.trim() === '') { setEmbWizardOpen(true); return; }
+        const outcome = await writePoints(job.collection, job.points, writeCfg);
         // Spec: the position advances when the write flow ends, partial failure
         // included ("写入流程结束（含部分失败）"). Cancel and summarize failure
         // leave it untouched. A total failure (ok === 0) is the one corner the
         // spec does not name: nothing was written, so the position stays put and
         // a retry still sees the same text instead of stranding it behind a
-        // "no new messages" answer.
-        if (ok > 0) writeExtractPos(job.sessionId, job.total);
-        setExtractProgress(null);
-        setExtractDialog(null);
-        setExtractResult({ ok: ok, failed: failed, collection: job.collection, total: job.points.length });
+        // "no new messages" answer. Failed points are not lost either way: the
+        // result panel keeps them and offers a retry that re-writes them
+        // without calling the model again.
+        if (outcome.ok > 0) writeExtractPos(job.sessionId, job.total);
+        uExtract({
+          progress: null, dialog: null,
+          result: {
+            ok: outcome.ok, failed: outcome.failed,
+            collection: job.collection, total: job.points.length,
+            sessionId: job.sessionId,
+          },
+        });
+      };
+
+      const retryExtract = async () => {
+        const res = extractResult;
+        if (!res || res.failed.length === 0 || extractProgress !== null) return;
+        const writeCfg = readConfig();
+        if (writeCfg.embUrl.trim() === '' || writeCfg.embModel.trim() === '') { setEmbWizardOpen(true); return; }
+        const outcome = await writePoints(res.collection, res.failed.map((f) => f.content), writeCfg);
+        // A retry can be the FIRST successful write: when the original attempt
+        // failed on every point the position was deliberately left behind, so
+        // a successful retry has to move it now — otherwise the next run
+        // re-summarizes the same messages. Writing the same value twice is a
+        // no-op, so the partial-failure case is covered by the same line.
+        if (outcome.ok > 0 && typeof res.sessionId === 'string') writeExtractPos(res.sessionId, res.total);
+        uExtract({
+          progress: null,
+          result: {
+            ok: res.ok + outcome.ok, failed: outcome.failed,
+            collection: res.collection, total: res.total,
+            sessionId: res.sessionId,
+          },
+        });
       };
 
       const cancelExtract = () => {
         if (extractProgress !== null) return;
         // Cancel writes nothing and does not touch the position — the next run
         // has to see exactly the same messages.
-        setExtractDialog(null);
+        uExtract({ dialog: null });
       };
 
       const extractBusy = extracting || extractProgress !== null;
-      const extractLine = extractError !== null
-        ? h('div', { style: { fontSize: 12, color: '#d0453c', padding: '6px 12px 0' } }, extractError)
-        : extractResult !== null
-          ? h('div', { style: { fontSize: 12, color: extractResult.failed.length > 0 ? '#d0453c' : '#2e8b46', padding: '6px 12px 0' } },
-            extractResult.failed.length > 0
-              ? xt(t, 'extractResultPartial', { ok: extractResult.ok, fail: extractResult.failed.length, name: extractResult.collection })
-              : xt(t, 'extractResultOk', { ok: extractResult.ok, name: extractResult.collection }),
-            extractResult.failed.length > 0
-              ? h('div', { style: Object.assign({}, muted, { marginTop: 2, color: 'var(--dsw-alias-label-tertiary)' }) },
-                extractResult.failed.map((f, i) => h('div', { key: i, style: { overflowWrap: 'anywhere' } }, '· ' + f.content + ' — ' + f.message)))
-              : null,
-            h('button', {
-              className: 'dshq-link',
-              style: { marginLeft: 8, padding: 0, background: 'none', border: 'none', cursor: 'pointer', color: 'var(--dsw-alias-state-business-primary)', fontSize: 12 },
-              onClick: () => setExtractResult(null),
-            }, t('nebulaClose')))
-          : null;
+      // Extraction toast: a light overlay pinned over the stage (rendered
+      // inside the stage div in `body`) -- deliberately NOT an in-flow block.
+      // An in-flow line pushed the 100%-height canvas down and had to be closed
+      // by hand; a hint about "what the last click did" should neither reflow
+      // the sky nor wait for a click.
+      //
+      // Two regimes:
+      //   - report (success / notice / error): retires itself after a few
+      //     seconds, and every other action retires it too (clearExtractToast
+      //     at each entry point). No close button needed.
+      //   - todo (a run that left failed points): stays until dismissed. It is
+      //     the only route back to those points, so it gets an explicit close
+      //     link and a hover-pause. Its slices remain collapsible by scrolling,
+      //     hence the capped height only in this case.
+      //
+      // It sits at zIndex 5, BELOW the detail bubble (6): the user may open the
+      // bubble first and extract afterwards, and a passing hint must never
+      // cover the thing they are actively dragging or reading. It starts at
+      // top:36 so the status line (top:8, also an overlay) keeps its first row.
+      // Clicking the card itself dismisses it, so a gesture aimed at the sky
+      // never stays blocked by a toast the user did not mean to interact with.
+      const toastIsTodo = extractResult !== null && extractResult.failed.length > 0;
+      const extractToast = (extractError === null && extractNotice === null && extractResult === null) ? null : h('div', {
+        onMouseEnter: () => setToastHover(true),
+        onMouseLeave: () => setToastHover(false),
+        // Only the card background dismisses; the retry / close links stop
+        // propagation through their own click handlers below.
+        onPointerDown: () => { if (!toastIsTodo) clearExtractToast(); },
+        style: {
+          position: 'absolute', left: 12, top: 36,
+          maxWidth: toastIsTodo ? 460 : 340,
+          maxHeight: toastIsTodo ? '55%' : 'none',
+          overflowY: toastIsTodo ? 'auto' : 'visible',
+          zIndex: 5, pointerEvents: 'auto',
+          background: 'var(--dsw-alias-bg-layer-1)',
+          border: '1px solid var(--dsw-alias-border-l3)',
+          borderRadius: 'var(--dsw-radius-xl, 8px)',
+          boxShadow: '0 4px 16px rgba(0,0,0,.18)',
+          padding: '8px 10px',
+          fontSize: 12, lineHeight: '17px',
+          color: 'var(--dsw-alias-label-secondary)',
+        },
+      },
+        extractError !== null
+          ? h('div', { style: { color: '#d0453c' } }, extractError)
+          : extractNotice !== null
+            ? h('div', null, extractNotice)
+            : h('div', null,
+              h('div', { style: { color: extractResult.failed.length > 0 ? '#d0453c' : '#2e8b46' } },
+                extractResult.failed.length > 0
+                  ? xt(t, 'extractResultPartial', { ok: extractResult.ok, fail: extractResult.failed.length, name: extractResult.collection })
+                  : xt(t, 'extractResultOk', { ok: extractResult.ok, name: extractResult.collection }),
+                extractResult.failed.length > 0
+                  ? h('button', {
+                    className: 'dshq-link',
+                    style: { marginLeft: 8, padding: 0, background: 'none', border: 'none', cursor: 'pointer', color: 'var(--dsw-alias-state-business-primary)', fontSize: 12 },
+                    onPointerDown: (e) => e.stopPropagation(),
+                    onClick: retryExtract,
+                  }, xt(t, 'extractRetry', { n: extractResult.failed.length }))
+                  : null,
+                // The todo toast has no timer, so it needs a way out that is
+                // not "do some other action first".
+                toastIsTodo
+                  ? h('button', {
+                    className: 'dshq-link',
+                    style: { marginLeft: 8, padding: 0, background: 'none', border: 'none', cursor: 'pointer', color: 'var(--dsw-alias-label-tertiary)', fontSize: 12 },
+                    onPointerDown: (e) => e.stopPropagation(),
+                    onClick: () => clearExtractToast(),
+                  }, t('nebulaClose'))
+                  : null),
+              extractResult.failed.length > 0
+                ? h('div', { style: { marginTop: 2, color: 'var(--dsw-alias-label-tertiary)' } },
+                  extractResult.failed.map((f, i) => h('div', { key: i, style: { overflowWrap: 'anywhere' } }, '· ' + f.content + ' — ' + f.message)))
+                : null));
       const pickRef = React.useRef(() => {});
       pickRef.current = (i, cx, cy) => {
+        // Picking a star is a new focus: the previous run's toast is not about
+        // the point the user is now reading.
+        clearExtractToast();
         if (i === -1 || i === selected) { setSelected(-1); return; }
         setSelected(i);
         // Anchor the bubble to the CLICK position (canvas-space CSS px). The
@@ -4364,6 +4634,11 @@ window.__ModuleLoader__.load({
           value: sel[0] || '',
           title: sel[0] || '',
           onChange: (n) => {
+            // A collection switch starts a new context for the toast. Placed
+            // before the same-pick guard on purpose: the guard returns without
+            // ever reaching loadCollection, and even a re-pick is a deliberate
+            // toolbar interaction that retires the previous run's hint.
+            clearExtractToast();
             if (!n || n === (sel[0] || '')) return; // same pick: no reload
             const next = [n];
             setSel(next);
@@ -4399,6 +4674,9 @@ window.__ModuleLoader__.load({
             value: shapeId,
             title: t('nebulaShapeLabel'),
             onChange: (v) => {
+              // Shape switch without a selection never calls loadCollection,
+              // so dismiss here too; with a selection loadCollection covers it.
+              clearExtractToast();
               setShapeId(v);
               writeConfig(Object.assign(readConfig(), { nebulaShape: v }));
               if (sel.length > 0) loadCollection(sel); // re-render with the chosen shape
@@ -4411,12 +4689,16 @@ window.__ModuleLoader__.load({
         h('button', {
           className: 'dshq-btn',
           style: Object.assign({}, buttonStyle, { padding: '5px 10px' },
-            (sel.length === 0 || sessionMsgCount === 0 || extractBusy) ? { opacity: 0.5, cursor: 'default' } : null),
+            (sel.length === 0 || sessionMsgCount === 0 || extractBusy || extractDialog !== null)
+              ? { opacity: 0.5, cursor: 'default' } : null),
           // No collection, no messages, or a run already in flight: the click
           // would do nothing (or double-write), so show it as unavailable.
           // sessionMsgCount === null means "not readable yet" and stays
           // enabled; only a positively counted 0 disables (see helpers).
-          disabled: sel.length === 0 || sessionMsgCount === 0 || extractBusy,
+          // A dialog already on screen owns the next step (confirm/cancel), so
+          // re-entering the summarize flow is blocked too — previously the
+          // click was silently swallowed with the button still looking live.
+          disabled: sel.length === 0 || sessionMsgCount === 0 || extractBusy || extractDialog !== null,
           title: t('extractButton'),
           onClick: runExtract,
         }, extracting ? t('extractSummarizing') : t('extractButton')),
@@ -4488,7 +4770,11 @@ window.__ModuleLoader__.load({
           border: '1px solid var(--dsw-alias-border-l3)', borderRadius: 'var(--dsw-radius-xl, 10px)',
           boxShadow: '0 8px 24px rgba(0,0,0,0.35)',
           display: 'flex', flexDirection: 'column', overflow: 'hidden',
-          zIndex: 5, pointerEvents: 'auto',
+          // Above the extraction toast (5) and the status line (5): the bubble
+          // is what the user is actively reading/dragging, a passing hint is
+          // not. An extract can be started while a bubble is open, so this
+          // ordering has to hold on screen, not just in theory.
+          zIndex: 6, pointerEvents: 'auto',
         },
       },
         h('div', {
@@ -4553,7 +4839,6 @@ window.__ModuleLoader__.load({
         },
           toolbar,
           nebulaSearchLine,
-          extractLine,
           h('div', { ref: stageRef, style: { position: 'relative', flex: 1, minHeight: 0 } },
             data && data.coords
               ? h(NebulaCanvas, {
@@ -4586,6 +4871,9 @@ window.__ModuleLoader__.load({
                 pointerEvents: 'none', zIndex: 5,
               },
             }, statusLine) : null,
+            // Out of the flow: it must hover over the sky, not take a slice of
+            // it. Sits below the bubble (see the toast's own zIndex note).
+            extractToast,
             detailBubble),
           embWizardOpen ? h(EmbOnboard, { t, onDone: () => setEmbWizardOpen(false) }) : null,
           // Modal layer last so it paints above canvas, vignette and status
@@ -4599,7 +4887,7 @@ window.__ModuleLoader__.load({
           extractFallback !== null
             ? h(ExtractFallback, {
               t, text: extractFallback.text, prompt: extractFallback.prompt,
-              onClose: () => setExtractFallback(null),
+              onClose: () => uExtract({ fallback: null }),
             })
             : null);
 
@@ -4618,7 +4906,11 @@ window.__ModuleLoader__.load({
 
     // ---------------------------------------------------------------- apply
     return {
-      inject: ['slots', 'locale', 'sidebarRight', 'sidebarRightTabs', 'remote', 'sessions', 'uiConversation', 'connection'],
+      // 'remote' is deliberately absent: nothing reads ctx.remote (the Host half
+      // is reached through the connection RPC), and every entry here is an
+      // activation gate -- a missing service would leave the whole plugin
+      // inactive, so we only declare what is actually used.
+      inject: ['slots', 'locale', 'sidebarRight', 'sidebarRightTabs', 'sessions', 'uiConversation', 'connection'],
       apply(ctx) {
         // The extraction flow needs ctx inside a function component, and slot
         // components only ever receive props. Official packages solve this by
