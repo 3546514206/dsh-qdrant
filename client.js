@@ -1,7 +1,6 @@
 window.__ModuleLoader__.load({
   id: '@setsunayang/dsh-qdrant',
   factory(require) {
-    console.log('[dsh-qdrant] client build 20261206-63 (extract toast)');
     const React = require('react');
     const h = React.createElement;
 
@@ -10,7 +9,18 @@ window.__ModuleLoader__.load({
     const VIEW_ID = 'qdrant-nebula';
     const KIND = 'qdrant';
     const STORE_KEY = 'dsh-qdrant.connection';
+    // Cross-surface "collection data changed" signal. Deliberately separate from
+    // STORE_KEY, which means "the connection config changed" and makes every
+    // surface re-read localStorage. This one means "points were written / a
+    // collection appeared or vanished"; the right-bar list listens and refreshes
+    // its counts in place. Not persisted -- see countDirty for the unmounted case.
+    const DATA_EVENT = 'dsh-qdrant.data';
     const BRAND = '#DC244C';
+    // Shown in the settings footer so the running code version is checkable
+    // without devtools. Bump on every client.js change that ships.
+    const BUILD = '20261206-70';
+    const VERSION = '0.4.8';
+    console.log('[dsh-qdrant] client build ' + BUILD + ' (version stamp)');
 
     // ---------------------------------------------------------------- locale
     const zh = {
@@ -54,8 +64,9 @@ window.__ModuleLoader__.load({
       storageNote: '连接信息仅保存在本机的 DSH 客户端存储中。注意：本机其他程序或同源页面代码理论上可读取该存储，请勿在共享或不受信任的环境使用。',
       collections: '集合',
       refresh: '刷新',
-      loading: '加载中…（build 20261206-63）',
+      loading: '加载中…（build ' + BUILD + '）',
       empty: '服务器上还没有集合。',
+      countUnavailable: '点数读取失败，点刷新重试',
       fetchFail: '加载失败',
       backToList: '返回集合列表',
       pointsCount: '点数',
@@ -150,6 +161,7 @@ window.__ModuleLoader__.load({
       extractDialogRangeFull: '范围：全量（共 {n} 条消息）',
       extractDialogRangeInc: '范围：增量（新增 {m} 条消息，共 {n} 条）',
       extractDialogPoints: '共 {n} 条要点，确认后逐条向量化写入：',
+      extractDialogModel: '使用模型：{name}',
       extractDialogWarning: '内容相同的要点会写成同一个点，重复提取不会产生重复数据。',
       extractDialogBusy: '写入中 {n}/{total}',
       extractDialogConfirm: '确认写入',
@@ -159,6 +171,7 @@ window.__ModuleLoader__.load({
       extractRetry: '重试失败的 {n} 条',
       extractNeedsEmb: 'Embedding 服务未配置，已打开配置向导；配置好后再点重试。',
       extractTooLong: '有一条消息太长（{n} 字节），超过提炼服务上限，请先在对话里精简这条消息再提取。',
+      refreshAfterWriteFailed: '已写入成功，但星云刷新失败：{error}',
       extractFallbackTitle: '这台 DSH 没有会话提炼服务',
       extractFallbackBody: '下面是本次要提炼的会话内容和提示词。把它们复制到对话里，让助手按提示词给出要点；要点拿到后可以直接让助手写进这个集合。',
       extractFallbackPromptLabel: '提示词',
@@ -205,8 +218,9 @@ window.__ModuleLoader__.load({
       storageNote: 'Connection info is stored locally in this DSH client only. Note: other local programs or same-origin page code can in theory read it — avoid shared or untrusted environments.',
       collections: 'Collections',
       refresh: 'Refresh',
-      loading: 'Loading… (build 20261206-63)',
+      loading: 'Loading… (build ' + BUILD + ')',
       empty: 'No collections on this server yet.',
+      countUnavailable: 'Point count unavailable; refresh to retry',
       fetchFail: 'Failed to load',
       backToList: 'Back to collections',
       pointsCount: 'Points',
@@ -301,6 +315,7 @@ window.__ModuleLoader__.load({
       extractDialogRangeFull: 'Scope: full session ({n} messages)',
       extractDialogRangeInc: 'Scope: incremental ({m} new messages of {n})',
       extractDialogPoints: '{n} points. Each one is embedded and written on confirm:',
+      extractDialogModel: 'Model: {name}',
       extractDialogWarning: 'Identical points map to the same record, so re-extracting does not duplicate data.',
       extractDialogBusy: 'Writing {n}/{total}',
       extractDialogConfirm: 'Write',
@@ -310,6 +325,7 @@ window.__ModuleLoader__.load({
       extractRetry: 'Retry the {n} failed',
       extractNeedsEmb: 'The embedding service is not configured; the setup wizard is open. Configure it, then retry.',
       extractTooLong: 'One message is too long ({n} bytes) for the summarizer. Shorten that message in the chat, then extract again.',
+      refreshAfterWriteFailed: 'Points were written, but refreshing the nebula failed: {error}',
       extractFallbackTitle: 'No session summarizer on this DSH',
       extractFallbackBody: 'Below is the session text and the prompt for this extraction. Paste both into the chat and let the assistant produce the points; you can then ask the assistant to write them into this collection.',
       extractFallbackPromptLabel: 'Prompt',
@@ -411,6 +427,13 @@ window.__ModuleLoader__.load({
     function writeConfig(config) {
       window.localStorage.setItem(STORE_KEY, JSON.stringify(config));
       window.dispatchEvent(new CustomEvent(STORE_KEY));
+    }
+    // Broadcast "collection data changed" to whichever surfaces are mounted.
+    // Zero listeners is a no-op by construction: a CustomEvent nobody hears
+    // throws nothing, and freshness for a closed sidebar rides countDirty
+    // (module state) instead of the event.
+    function notifyDataChanged(detail) {
+      window.dispatchEvent(new CustomEvent(DATA_EVENT, { detail: detail }));
     }
     function isConfigured(config) {
       return typeof config.baseUrl === 'string' && config.baseUrl.trim().length > 0;
@@ -595,6 +618,12 @@ window.__ModuleLoader__.load({
     const EXTRACT_POS_KEY = 'dsh-qdrant.extractPos'; // sessionId -> extracted message count
     const EXTRACT_SEGMENT_MAX = 48000;               // chars per summarize call
     const EXTRACT_POINT_MAX = 20;                    // hard cap after merge
+    // Points per Qdrant upsert. Embedding is per point (unavoidable), but the
+    // PUT body takes an array, so batching turns 20 round-trips into a few.
+    const EXTRACT_WRITE_BATCH = 10;
+    // One extracted point is one retrievable memory: a model line longer than
+    // this is prose that slipped through the prompt, not a memory.
+    const EXTRACT_POINT_MAX_CHARS = 500;
     const EXTRACT_TIMEOUT_MS = 75000;                // client backstop; the Host deadline is 60s
     // The Host half refuses an input larger than this (UTF-8 bytes). The client
     // chunks at 48 000 CHARACTERS, so one Chinese-heavy chunk stays far below
@@ -646,6 +675,19 @@ window.__ModuleLoader__.load({
       return text;
     }
 
+    // The record is `{ count, head }`: the message count AND the fingerprint of
+    // the last extracted message. Count alone is not enough — deleting or
+    // inserting a message in the middle keeps the count usable while every
+    // later index shifts, so "from = count" would silently skip a message that
+    // was never extracted (BUGLIST B40).
+    function extractPosFingerprint(messages, index) {
+      if (index < 0 || index >= messages.length) return '';
+      const m = messages[index];
+      // Whitespace-folded prefix: short enough to stay stable across a re-render
+      // of the same text, long enough to notice a different message.
+      return (m.role + '|' + m.text).replace(/\s+/g, ' ').trim().slice(0, 80);
+    }
+
     function readExtractPos() {
       try {
         const raw = window.localStorage.getItem(EXTRACT_POS_KEY);
@@ -657,11 +699,24 @@ window.__ModuleLoader__.load({
       }
     }
 
-    function writeExtractPos(sessionId, count) {
+    // Positions written by a previous version are plain numbers. They are
+    // honoured as "count, no fingerprint": the head check then falls back to
+    // the count-only behaviour instead of a full re-extraction.
+    function readExtractRecord(sessionId) {
+      const all = readExtractPos();
+      const raw = all[sessionId];
+      if (typeof raw === 'number' && Number.isFinite(raw)) return { count: Math.floor(raw), head: '' };
+      if (raw && typeof raw === 'object' && typeof raw.count === 'number' && Number.isFinite(raw.count)) {
+        return { count: Math.floor(raw.count), head: typeof raw.head === 'string' ? raw.head : '' };
+      }
+      return null;
+    }
+
+    function writeExtractPos(sessionId, count, head) {
       if (!sessionId) return;
       try {
         const all = readExtractPos();
-        all[sessionId] = count;
+        all[sessionId] = { count: count, head: typeof head === 'string' ? head : '' };
         window.localStorage.setItem(EXTRACT_POS_KEY, JSON.stringify(all));
       } catch (e) {
         // Storage full or disabled: the write itself succeeded, only the
@@ -738,7 +793,13 @@ window.__ModuleLoader__.load({
     // shorter than the record, or garbage) falls back to a full read: reporting
     // "nothing new" because the count moved the wrong way would silently strand
     // the user's content.
-    function collectSessionText(sessionId, fromIndex) {
+    //
+    // `record` is `{count, head}` (see readExtractRecord). The head fingerprint
+    // is what makes the position robust against an edit in the middle of the
+    // conversation: when the message that used to sit right before the new
+    // range is not the one recorded, the count is meaningless and the read
+    // falls back to the full history (re-extraction is idempotent per point).
+    function collectSessionText(sessionId, record) {
       const source = sessionChatSource(sessionId);
       if (source === null) return null;
       let snapshot;
@@ -753,9 +814,23 @@ window.__ModuleLoader__.load({
         messages.push({ role: node.kind === 'assistant' ? 'assistant' : 'user', text: text });
       }
       const total = messages.length;
-      const prev = typeof fromIndex === 'number' && Number.isFinite(fromIndex) ? Math.floor(fromIndex) : -1;
-      const from = prev >= 0 && prev <= total ? prev : 0;
-      return { total: total, from: from, messages: messages.slice(from) };
+      let start = 0;
+      if (record !== null && record !== undefined) {
+        const prev = Number.isFinite(record.count) ? Math.floor(record.count) : -1;
+        if (prev >= 0 && prev <= total) {
+          const head = typeof record.head === 'string' ? record.head : '';
+          // No fingerprint recorded (legacy number): keep the old count-only rule.
+          if (head === '' || prev === 0 || extractPosFingerprint(messages, prev - 1) === head) start = prev;
+        }
+      }
+      return {
+        total: total,
+        from: start,
+        messages: messages.slice(start),
+        // Fingerprint of the last message this read covers — what the position
+        // record has to carry so the NEXT run can verify the join point.
+        head: extractPosFingerprint(messages, total - 1),
+      };
     }
 
     function formatExtractLine(message) {
@@ -823,7 +898,12 @@ window.__ModuleLoader__.load({
         const key = normalizePoint(points[i]);
         if (key === '' || seen.has(key)) continue;
         seen.add(key);
-        out.push(points[i]);
+        let text = points[i];
+        // A runaway line is not a "point": trim it to one sentence-sized chunk
+        // so a single paragraph of model prose cannot occupy a whole slot.
+        if (text.length > EXTRACT_POINT_MAX_CHARS) text = text.slice(0, EXTRACT_POINT_MAX_CHARS).trim();
+        if (text === '') continue;
+        out.push(text);
         if (out.length >= limit) break;
       }
       return out;
@@ -896,6 +976,7 @@ window.__ModuleLoader__.load({
         }
       };
       return {
+        route: (sessionId) => call('route', { sessionId }),
         summarize: (sessionId, text) => call('summarize', { sessionId, text }),
         mergePoints: (sessionId, candidates) => call('mergePoints', { sessionId, candidates }),
       };
@@ -909,7 +990,17 @@ window.__ModuleLoader__.load({
         return value;
       }
       const failure = answer.error;
+      const code = failure && typeof failure.code === 'string' ? failure.code : '';
       const message = failure && (failure.message || failure.code);
+      // A coded RemoteError is the Host telling us exactly what went wrong
+      // (`qdrant-extract/no-route`, `/model-failed`, `/call-timeout`, ...).
+      // Only the two "the Host half is not usable at all" codes downgrade to
+      // the manual fallback; everything else is a real, explainable failure
+      // and must reach the user as its own message.
+      if (code === 'qdrant-extract/unavailable') throw new Error('EXTRACT_NO_REMOTE');
+      if (code !== '' && /^qdrant-extract\//.test(code)) {
+        throw new Error(message ? String(message) : code);
+      }
       // The Gateway answers a claimed-but-broken endpoint with HTTP 200 and an
       // {ok:false} envelope, so "the Host half is not usable" can arrive here
       // as well as as a thrown 404. Both mean the same thing to the caller:
@@ -939,6 +1030,16 @@ window.__ModuleLoader__.load({
       return withExtractTimeout(new Promise((resolve) => { resolve(run()); }), '提炼');
     }
 
+    // "The Host half is not usable" is one specific outcome, carried as a
+    // sentinel message from the three places that can discover it: a missing
+    // RPC service, a coded `unavailable`, and the gateway's own not-found
+    // phrasing. Everything else that can come back from a Remote call is a
+    // real failure the user deserves to see.
+    function isNoRemote(error) {
+      const text = (error && error.message) || String(error);
+      return text === 'EXTRACT_NO_REMOTE' || /EXTRACT_NO_REMOTE/.test(text);
+    }
+
     // Confirmation dialog for session extraction: the same floating-window
     // language as NebulaOnboard / EmbOnboard (token colors, brand-red primary
     // action), because a second modal style would read as a different product.
@@ -946,6 +1047,14 @@ window.__ModuleLoader__.load({
     // is summarized or truncated here.
     function ExtractDialog({ t, data, progress, onConfirm, onCancel }) {
       const busy = progress !== null;
+      // Esc dismisses, but never mid-write: a half-flushed batch must not be
+      // abandoned by a stray keystroke. role/aria-modal tell assistive tech
+      // this is a modal rather than a floating box (BUGLIST B40).
+      React.useEffect(() => {
+        const onKey = (e) => { if (e.key === 'Escape' && progress === null) onCancel(); };
+        window.addEventListener('keydown', onKey);
+        return () => window.removeEventListener('keydown', onKey);
+      }, [progress, onCancel]);
       const win = {
         position: 'absolute', left: '50%', top: '50%', transform: 'translate(-50%, -50%)',
         width: 520, maxWidth: '92%', maxHeight: '84%', boxSizing: 'border-box',
@@ -965,13 +1074,25 @@ window.__ModuleLoader__.load({
           display: 'flex', zIndex: 7,
         },
       },
-        h('div', { style: win },
+        h('div', {
+          style: win,
+          role: 'dialog', 'aria-modal': 'true', 'aria-label': t('extractDialogTitle'),
+        },
           h('div', { style: { fontSize: 11.5, fontWeight: 600, color: BRAND, letterSpacing: 0.4 } }, 'QDRANT'),
           h('div', { style: { fontSize: 14, fontWeight: 600, margin: '2px 0 10px', color: 'var(--dsw-alias-label-primary)' } },
             t('extractDialogTitle')),
           h('div', { style: muted }, xt(t, 'extractDialogTarget', { name: data.collection })),
           h('div', { style: Object.assign({}, muted, { marginTop: 2 }) }, scopeText),
           h('div', { style: Object.assign({}, muted, { marginTop: 2 }) }, xt(t, 'extractDialogPoints', { n: data.points.length })),
+          // The model that actually produced these points. Shown so a user who
+          // just switched the dropdown can confirm the switch took effect
+          // before accepting the write; absent when the Host half predates the
+          // route endpoint (or the read failed), in which case we say nothing
+          // rather than guess.
+          data.route
+            ? h('div', { style: Object.assign({}, muted, { marginTop: 2 }) },
+              xt(t, 'extractDialogModel', { name: data.route }))
+            : null,
           h('div', {
             style: Object.assign({}, cardStyle, { marginTop: 10, overflow: 'auto', minHeight: 0, flex: 1 }),
           },
@@ -1099,9 +1220,18 @@ window.__ModuleLoader__.load({
         const page = (result && result.points) || [];
         for (const p of page) if (points.length < maxPoints) points.push(p);
         if (onChunk && points.length > 0) { onChunk(points); await tick(); }
-        if (points.length >= maxPoints) return { points, truncated: true };
-        if (!result || !result.next_page_offset) return { points, truncated: false };
-        offset = result.next_page_offset;
+        // Hitting the cap only means "the window is full" when the server still
+        // has pages left. A collection whose size is exactly maxPoints stops
+        // here too, but the last load DID capture the whole collection -- and
+        // reloadAfterWrite keys off exactly that (BUGLIST B45), so the flag is
+        // decided by the server's cursor, not by the arithmetic.
+        // The cursor is a point id and 0 is a legal id, so test for absence
+        // rather than truthiness: `!!0` would report "no more pages".
+        const cursor = result ? result.next_page_offset : null;
+        const more = cursor !== null && cursor !== undefined;
+        if (points.length >= maxPoints) return { points, truncated: more };
+        if (!more) return { points, truncated: false };
+        offset = cursor;
         if (onProgress) onProgress(points.length);
         await tick();
       }
@@ -1198,6 +1328,42 @@ window.__ModuleLoader__.load({
     // load started on an earlier mount keeps updating the visible view.
     let nebulaNotify = null;
     let nebulaLoadSeq = 0;
+    // Connection the CURRENT sky was loaded from (module-level, like the cloud
+    // itself). A load replaces it on every run; reloadAfterWrite compares it
+    // against the connection its write went to. Comparing readConfig() instead
+    // would be a tautology once the settings changed after the load.
+    let nebulaLoadBaseUrl = null;
+    // Extracted-but-unwritten points, keyed by sessionId. The toast has to
+    // outlive a tab switch, and clearing it (because the user glanced at the
+    // conversation, or switched to another session) used to throw away the only
+    // remaining copy of those points: the position had already advanced, so
+    // "Extract" answers "nothing new". Keeping the failures per session means
+    // each conversation gets its own retry list back, unprompted and intact.
+    // Bounded by construction — at most EXTRACT_POINT_MAX points per session and
+    // only sessions actually extracted in, plus a hard cap on the map itself.
+    const extractFailedBySession = {};
+    const EXTRACT_FAILED_SESSIONS_MAX = 20;
+    function rememberExtractFailures(sessionId, result) {
+      if (typeof sessionId !== 'string' || sessionId === '') return;
+      if (result === null || !Array.isArray(result.failed) || result.failed.length === 0) {
+        delete extractFailedBySession[sessionId];
+        return;
+      }
+      // Re-insert to keep the map in least-recently-used order.
+      delete extractFailedBySession[sessionId];
+      extractFailedBySession[sessionId] = {
+        ok: result.ok, failed: result.failed.slice(),
+        collection: result.collection, total: result.total,
+        msgTotal: result.msgTotal, head: result.head,
+        sessionId: sessionId,
+      };
+      const keys = Object.keys(extractFailedBySession);
+      for (let i = 0; i < keys.length - EXTRACT_FAILED_SESSIONS_MAX; i++) delete extractFailedBySession[keys[i]];
+    }
+    function recallExtractFailures(sessionId) {
+      if (typeof sessionId !== 'string' || sessionId === '') return null;
+      return extractFailedBySession[sessionId] || null;
+    }
     // Hit-union fill handle (openspec nebula-search-hit-union): the active
     // load session publishes its fillFromSearch here. Module-level on purpose
     // (BUGLIST B06 family): a component ref dies with its instance, and a
@@ -2164,16 +2330,87 @@ window.__ModuleLoader__.load({
         h('span', { style: iconTile }, h(QdrantIcon, { size: 16, color: BRAND })),
         h('span', { style: { fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, name),
         h('span', { style: { flex: 1 } }),
-        h('span', { style: muted }, count === null ? '…' : count === undefined ? '' : String(count)),
+        count === COUNT_FAILED
+          ? h('span', { style: muted, title: t('countUnavailable') }, '—')
+          : h('span', { style: muted }, count === null ? '…' : String(count)),
         h(ChevronIcon, null));
     }
 
     // Point counts are fetched in one batched pass (small concurrency limit)
     // and memoized per connection, instead of one uncoordinated request per
     // row. Refresh clears the cache; switching connection changes the key.
-    const countCache = new Map(); // `${baseUrl}|${name}` -> number | undefined (failed)
+    const countCache = new Map(); // `${baseUrl}|${name}` -> points | COUNT_FAILED
+    // Shown in the row when the detail call failed. Deliberately not `null`:
+    // `null` is the "no number yet" state ('…'), and a server that just refused
+    // the call must not look like one that is still answering (BUGLIST B45).
+    const COUNT_FAILED = -1;
     function countsCacheKey(config, name) {
       return config.baseUrl + '|' + name;
+    }
+    // "The cached count for this key is known to be stale." Module-level on
+    // purpose: it outlives the collection list being unmounted, which is what
+    // makes a write performed while the sidebar tab is closed show a fresh
+    // count the next time the tab opens.
+    //
+    // It is a COUNTER, not a flag, because fetches are not serialized: two
+    // passes can be in flight for the same key (a mount pass plus the one the
+    // data-changed listener just started), and a plain flag let the older pass
+    // clear a mark it had never observed -- which parks a stale number in the
+    // cache with nothing left to refetch it (BUGLIST B45). Every pass stamps
+    // the value it saw before its request; only the stamp the current value
+    // still carries is allowed to write and clear.
+    const countDirty = new Map(); // `${baseUrl}|${name}` -> revision
+    const countMarkSeq = { n: 0 }; // module-level so a remount cannot reset it
+    function markCountsDirty(baseUrl, name) {
+      countDirty.set(baseUrl + '|' + name, ++countMarkSeq.n);
+    }
+    // One network fetch per key at a time. A second caller awaits the running
+    // promise instead of opening a parallel request for the same collection.
+    // `fresh` forces a new request: a marked key must not ride along on a
+    // request that may have been issued before the write that marked it.
+    const countInflight = new Map(); // key -> Promise<number | undefined>
+    // When the last attempt failed, so a retry can be rate-limited. Without a
+    // clock a dead server would be re-probed once per collection per mount.
+    const countFailedAt = new Map(); // key -> epoch ms
+    const COUNT_RETRY_MS = 30000;
+    // Which pass is allowed to write a key's result. Passes run concurrently
+    // (mount + data-changed), so "the mark I saw is still the mark" is not
+    // enough: a pass that saw NO mark and settles after a marked pass already
+    // cleaned up would look current too. Only the pass that stamped last may
+    // publish.
+    const countWriteToken = new Map(); // key -> token
+    const countTokenSeq = { n: 0 };
+    function fetchCount(config, name, key, fresh) {
+      const running = countInflight.get(key);
+      if (running && !fresh) return running;
+      const p = fetchCollectionDetail(config, name).then(
+        (d) => {
+          // `points_count` is `integer | null` in Qdrant's own schema: null
+          // means "the server did not publish a number yet", not "the call
+          // failed". Only a missing / non-numeric-able value counts as failure
+          // (BUGLIST B45). A numeric string is accepted because proxies
+          // occasionally rewrite large integers as strings.
+          const raw = d ? d.points_count : undefined;
+          const n = typeof raw === 'number' ? raw
+            : (typeof raw === 'string' && raw.trim() !== '') ? Number(raw) : NaN;
+          if (Number.isFinite(n) && n >= 0) {
+            countFailedAt.delete(key);
+            return n;
+          }
+          countFailedAt.set(key, Date.now());
+          return COUNT_FAILED;
+        },
+        () => {
+          countFailedAt.set(key, Date.now());
+          return COUNT_FAILED;
+        });
+      countInflight.set(key, p);
+      // Always released, failures included: the cache keeps the failure, the
+      // release only allows a later pass to try again. Identity-checked so a
+      // newer request for the same key is not evicted by an older one.
+      const release = () => { if (countInflight.get(key) === p) countInflight.delete(key); };
+      p.then(release, release);
+      return p;
     }
     async function fetchCounts(config, names, onProgress, isCancelled) {
       const concurrency = 3;
@@ -2183,15 +2420,32 @@ window.__ModuleLoader__.load({
           if (isCancelled()) return;
           const name = names[cursor++];
           const key = countsCacheKey(config, name);
-          if (!countCache.has(key)) {
-            try {
-              const d = await fetchCollectionDetail(config, name);
-              countCache.set(key, d && typeof d.points_count === 'number' ? d.points_count : undefined);
-            } catch {
-              countCache.set(key, undefined);
-            }
-            if (!isCancelled()) onProgress();
-          }
+          const mark = countDirty.get(key);
+          // Dirty beats cached: a known-stale value is refetched, and the old
+          // number stays on screen until the new one lands (no "…" flicker).
+          // A failed value stays retryable, but not on every pass: one dead
+          // round-trip should not leave a row blank forever, and a dead server
+          // should not be hammered once per collection per mount.
+          const failedRecently = countCache.get(key) === COUNT_FAILED
+            && Date.now() - (countFailedAt.get(key) || 0) < COUNT_RETRY_MS;
+          const stale = countDirty.has(key) || (countCache.get(key) === COUNT_FAILED && !failedRecently);
+          if (countCache.has(key) && !stale) continue;
+          const token = ++countTokenSeq.n;
+          countWriteToken.set(key, token);
+          const value = await fetchCount(config, name, key, mark !== undefined);
+          // A cancelled pass must not publish: its request may have been issued
+          // before a "refresh" cleared the cache, so writing it back would plant
+          // an out-of-date number (or a stale failure stamp) on a row the new
+          // pass then skips as "already cached" (BUGLIST B45).
+          if (isCancelled()) return;
+          // A newer pass owns this key now: either it re-marked the key while
+          // our request was in flight (fresh revision), or it simply started
+          // after us and has not finished yet. Either way our value is history.
+          if (countWriteToken.get(key) !== token) continue;
+          if (countDirty.get(key) !== mark) continue;
+          countCache.set(key, value);
+          countDirty.delete(key);
+          onProgress();
         }
       };
       await Promise.all(Array.from({ length: Math.min(concurrency, names.length) }, worker));
@@ -2202,6 +2456,15 @@ window.__ModuleLoader__.load({
       const [error, setError] = React.useState(null);
       const [reload, setReload] = React.useState(0);
       const [countTick, setCountTick] = React.useState(0);
+      // Refs for the data-changed listener below. That effect runs with [] deps
+      // so it must not close over `items`/`config`: a state dependency would
+      // re-subscribe on every list and count change, and each re-subscribe is a
+      // chance to fire a duplicate fetch.
+      const configRef = React.useRef(config);
+      const itemsRef = React.useRef(items);
+      const aliveRef = React.useRef(true);
+      configRef.current = config;
+      itemsRef.current = items;
       const [createOpen, setCreateOpen] = React.useState(false);
       const [nName, setNName] = React.useState('');
       const [nDim, setNDim] = React.useState('1024');
@@ -2267,6 +2530,45 @@ window.__ModuleLoader__.load({
         return () => { alive = false; };
       }, [config.baseUrl, config.token, reload]);
 
+      // Quiet refresh for a write that happened elsewhere (the nebula "Extract
+      // chat" flow). Only point counts change, so counts are refetched in place
+      // and `items` is left alone -- resetting it here would flash the whole
+      // list back to "Loading…" just to replace one number per row.
+      React.useEffect(() => {
+        aliveRef.current = true;
+        const onData = (ev) => {
+          const detail = (ev && ev.detail) || {};
+          const cfg = configRef.current;
+          // A write made against another connection cannot touch this list.
+          if (detail.baseUrl && detail.baseUrl !== cfg.baseUrl) return;
+          const list = itemsRef.current;
+          // Nothing rendered yet (mount effect still in flight): fall back to the
+          // normal path, which also clears the count cache on reload > 0.
+          if (list === null) { setReload((n) => n + 1); return; }
+          if (detail.kind !== 'points-written') { setReload((n) => n + 1); return; }
+          const names = list.map((c) => c.name);
+          if (names.length === 0) return;
+          // Only the columns this write touched can have changed. Passing the
+          // whole list made the pass walk every name, and any key already
+          // cached was skipped -- correct but pointless work whose only effect
+          // was a chance to hammer a server that just wrote. An unknown kind
+          // falls back to the full refresh: a new kind must be registered here.
+          const touched = Array.isArray(detail.collections) && detail.collections.length > 0
+            ? detail.collections.filter((n) => names.indexOf(n) !== -1)
+            : null;
+          // The write hit a collection this snapshot has never heard of (created
+          // elsewhere, or the list predates it). Refetching counts could not make
+          // it appear, so fall back to the full refresh -- that is the only path
+          // that re-reads the collection list itself.
+          if (touched !== null && touched.length === 0) { setReload((n) => n + 1); return; }
+          fetchCounts(cfg, touched || names,
+            () => { if (aliveRef.current) setCountTick((n) => n + 1); },
+            () => !aliveRef.current);
+        };
+        window.addEventListener(DATA_EVENT, onData);
+        return () => { aliveRef.current = false; window.removeEventListener(DATA_EVENT, onData); };
+      }, []);
+
       const header = h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 } },
         h('div', { style: { display: 'flex', alignItems: 'center', gap: 8 } },
           h('span', { style: { fontSize: 13, fontWeight: 600, color: 'var(--dsw-alias-label-primary)' } }, t('collections')),
@@ -2298,7 +2600,9 @@ window.__ModuleLoader__.load({
       } else {
         rows = items.map((c) => h(CollectionRow, {
           key: c.name, t, config, name: c.name,
-          count: countCache.get(countsCacheKey(config, c.name)) ?? null,
+          count: countCache.has(countsCacheKey(config, c.name))
+            ? countCache.get(countsCacheKey(config, c.name))
+            : null,
           onOpen,
         }));
       }
@@ -2487,6 +2791,23 @@ window.__ModuleLoader__.load({
     }
 
     // ------------------------------------------------------- right-bar body
+    // One-line running-code stamp, repeated on every surface a user might
+    // look at: the version was previously only in the transient "loading"
+    // text, which is gone by the time anything renders, so there was no way to
+    // confirm which build was live without devtools.
+    const buildStampStyle = {
+      paddingTop: 10,
+      fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+      fontSize: 10.5, lineHeight: '14px',
+      color: 'var(--dsw-alias-label-tertiary)', opacity: 0.75,
+      userSelect: 'text',
+    };
+
+    function BuildStamp({ style }) {
+      return h('div', { style: Object.assign({}, buildStampStyle, style || {}) },
+        'v' + VERSION + ' · ' + BUILD);
+    }
+
     function QdrantBody({ t }) {
       const [config, setConfig] = React.useState(readConfig);
       const [selected, setSelected] = React.useState(null);
@@ -2495,21 +2816,31 @@ window.__ModuleLoader__.load({
         window.addEventListener(STORE_KEY, refresh);
         return () => window.removeEventListener(STORE_KEY, refresh);
       }, []);
+      // The stamp rides in normal flow at the very end, not pinned to the
+      // bottom: the tab body's height is owned by the host, and a
+      // minHeight/flex wrapper would fight it.
+      const stamp = h('div', { style: { padding: '2px 14px 10px' } }, h(BuildStamp, null));
       if (!isConfigured(config)) {
-        return h('div', { style: pad },
-          h('span', { style: iconTile }, h(QdrantIcon, { size: 20, color: BRAND })),
-          h('div', { style: { fontSize: 14, fontWeight: 600, color: 'var(--dsw-alias-label-primary)', margin: '12px 0 6px' } }, t('notConfiguredTitle')),
-          h('div', { style: { fontSize: 13, lineHeight: '20px', color: 'var(--dsw-alias-label-secondary)' } }, t('notConfiguredBody')));
+        return h('div', null,
+          h('div', { style: pad },
+            h('span', { style: iconTile }, h(QdrantIcon, { size: 20, color: BRAND })),
+            h('div', { style: { fontSize: 14, fontWeight: 600, color: 'var(--dsw-alias-label-primary)', margin: '12px 0 6px' } }, t('notConfiguredTitle')),
+            h('div', { style: { fontSize: 13, lineHeight: '20px', color: 'var(--dsw-alias-label-secondary)' } }, t('notConfiguredBody'))),
+          stamp);
       }
       const badUrl = urlProblem(config);
       if (badUrl !== '') {
-        return h('div', { style: pad },
-          h('div', { style: { fontSize: 14, fontWeight: 600, color: '#d0453c', margin: '12px 0 6px' } }, badUrl),
-          h('div', { style: { fontSize: 13, lineHeight: '20px', color: 'var(--dsw-alias-label-secondary)' } }, t('notConfiguredBody')));
+        return h('div', null,
+          h('div', { style: pad },
+            h('div', { style: { fontSize: 14, fontWeight: 600, color: '#d0453c', margin: '12px 0 6px' } }, badUrl),
+            h('div', { style: { fontSize: 13, lineHeight: '20px', color: 'var(--dsw-alias-label-secondary)' } }, t('notConfiguredBody'))),
+          stamp);
       }
-      return selected !== null
-        ? h(CollectionDetail, { t, config, name: selected, onBack: () => setSelected(null) })
-        : h(CollectionList, { t, config, onOpen: setSelected });
+      return h('div', null,
+        selected !== null
+          ? h(CollectionDetail, { t, config, name: selected, onBack: () => setSelected(null) })
+          : h(CollectionList, { t, config, onOpen: setSelected }),
+        stamp);
     }
 
     // ------------------------------------------------------- settings page
@@ -2624,7 +2955,15 @@ window.__ModuleLoader__.load({
           h('div', { style: { display: 'flex', gap: 8, alignItems: 'center', marginTop: 16 } },
             h('button', { className: 'dshq-btn', style: buttonStyle, onClick: saveNebula }, t('save')),
             nStatus !== null ? h('span', { style: { fontSize: 12, color: statusColor(nStatus) } }, nStatus.text) : null)),
-        h('div', { style: noteStyle }, t('storageNote')));
+        h('div', { style: noteStyle }, t('storageNote')),
+        h('div', {
+          style: Object.assign({}, noteStyle, {
+            marginTop: 10, paddingTop: 8,
+            borderTop: '1px solid var(--dsw-alias-border-l3)',
+            fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+            fontSize: 11, color: 'var(--dsw-alias-label-tertiary)',
+          }),
+        }, 'dsh-qdrant v' + VERSION + ' · build ' + BUILD));
     }
 
     // ------------------------------------------------------- nebula: views
@@ -3655,12 +3994,31 @@ window.__ModuleLoader__.load({
           return;
         }
         clearExtractToast();
-      }, []);
+        // The failures of THIS session are not part of the toast: they come back
+        // from their own per-session slot, so a glance at the conversation (or a
+        // detour through another session) no longer destroys the only copy of
+        // points that never reached Qdrant.
+        const kept = recallExtractFailures(sessionId);
+        if (kept !== null && st.result === null) uExtract({ result: kept });
+      }, [sessionId]);
 
-      const loadCollection = React.useCallback(async (collectionNames, explicitLimit) => {
+      const loadCollection = React.useCallback(async (collectionNames, explicitLimit, opts) => {
         // A load replaces the sky, so the previous run's toast is stale by the
-        // time the first chunk lands. Retire it before doing any work.
-        clearExtractToast();
+        // time the first chunk lands. Retire it before doing any work -- except
+        // when this load is the follow-up to a successful write (opts.keepToast):
+        // the result toast IS the report the user is waiting for, and the fresh
+        // stars are its consequence, not a different moment.
+        if (!(opts && opts.keepToast)) clearExtractToast();
+        // Snapshot the sky this load is about to replace. Only a write-triggered
+        // refresh needs it (a failure there must not blank the stage), and it
+        // has to be taken BEFORE any chunk commit overwrites nebulaCache.data
+        // with a partial cloud -- otherwise "restore the old sky" would restore
+        // 32 stars of a half-finished load.
+        const prevCloud = opts && opts.keepToast ? nebulaCache.data : null;
+        // The connection that cloud came from, restored together with it: the
+        // failure path below puts the old sky back, and its label must keep
+        // pointing at the server it was actually loaded from.
+        const prevCloudBaseUrl = nebulaLoadBaseUrl;
         const names = Array.isArray(collectionNames)
           ? collectionNames.filter((x) => typeof x === 'string' && x !== '')
           : (collectionNames ? [collectionNames] : []);
@@ -3670,6 +4028,9 @@ window.__ModuleLoader__.load({
         // so it must be written as soon as the load starts — not only when a
         // chunk is committed (otherwise the toolbar and the cloud disagree).
         nebulaCache.name = names;
+        // Remember WHICH connection this sky came from: reloadAfterWrite uses
+        // it to refuse refreshing a write that landed on another server.
+        nebulaLoadBaseUrl = config.baseUrl;
         // Module-level sequence: a load keeps committing into nebulaCache even
         // if the view is unmounted mid-flight, and is never mistaken for stale
         // after a remount (a fresh ref would reset to 0).
@@ -3689,6 +4050,7 @@ window.__ModuleLoader__.load({
         const commit = (d) => {
           nebulaCache.data = d;
           nebulaCache.name = names;
+          nebulaLoadBaseUrl = config.baseUrl;
           if (nebulaNotify && nebulaNotify.setNebulaData) {
             // Exactly one write: the bridge IS the mounted instance's setter.
             nebulaNotify.setNebulaData(d);
@@ -4067,6 +4429,10 @@ window.__ModuleLoader__.load({
           }
           uPhase('computing');
           await tick();
+          // The tick is a yield, and the user may have started another load in
+          // it. Committing now would put this (older) load's name / data /
+          // connection back over the newer one.
+          if (cancelled()) return;
           // Final layout = the streamed galaxy positions; nothing re-flows.
           // If the tail stars were cheap-assigned to stale centroids, run one
           // last full cluster so the finished galaxy gets a clean partition —
@@ -4082,10 +4448,79 @@ window.__ModuleLoader__.load({
         } catch (e) {
           if (cancelled()) return;
           uStreaming(false);
-          uError(wrapNetError(e));
-          uPhase('idle');
+          const base = wrapNetError(e);
+          // A load started BY a write is a refresh, not a user command: the
+          // write itself succeeded, and the sky it is refreshing is still in
+          // the cache. Blanking the stage and printing "connection refused"
+          // next to "wrote 12 points" reads as "the write failed" (BUGLIST
+          // B45), so put the previous cloud back and say what actually
+          // happened.
+          const kept = prevCloud;
+          if (kept && Array.isArray(kept.points)) {
+            if (nebulaNotify && nebulaNotify.setNebulaData) nebulaNotify.setNebulaData(kept);
+            else if (aliveRef.current) setData(kept);
+            nebulaCache.data = kept;
+            nebulaLoadBaseUrl = prevCloudBaseUrl;
+            uError(new Error(xt(t, 'refreshAfterWriteFailed', {
+              error: (base && base.message) || String(base),
+            })));
+            // The restored cloud is complete and displayable, so the sky is back
+            // in a "ready" state -- not idle. Leaving it idle would trip the
+            // `phase !== 'ready'` gate in reloadAfterWrite and silently disable
+            // every later write-triggered refresh until a manual load.
+            uPhase('ready');
+          } else {
+            uError(base);
+            uPhase('idle');
+          }
         }
       }, [config.baseUrl, config.token, limit]);
+
+      // After a write the sky is stale: the new points only show up if the last
+      // load left room in its window. `data.truncated` is the exact evidence --
+      // the scroll loop sets it only when it stopped at the cap (fetchScrollAll),
+      // so `false` means the last load captured the WHOLE collection, i.e.
+      // limit > N. When the window was already full the new points land outside
+      // it and a reload would only cost a round-trip and scramble the sky.
+      //
+      // Read module-level truth, never this closure's sel/limit: the write loop
+      // can finish after a tab switch, on an instance that no longer owns the
+      // toolbar (see the nebulaNotify notes above). nebulaCache.name is what the
+      // sky currently shows; it is also what a remount restores from.
+      const reloadAfterWrite = (collection, writeBaseUrl) => {
+        if (typeof collection !== 'string' || collection === '') return;
+        const shown = Array.isArray(nebulaCache.name) ? nebulaCache.name : [];
+        // The user moved the sky elsewhere while the write was running: their
+        // current view wins, do not yank it onto the collection we just wrote.
+        if (shown.length !== 1 || shown[0] !== collection) return;
+        // A load in flight has not published its final `truncated` yet: every
+        // mid-stream commit hardcodes false, so reading the cache here would
+        // take a half-filled cloud for "the whole collection fits" and restart
+        // the very load the user is watching (BUGLIST B45). `phase` alone is
+        // not enough -- the stream sets it back to 'ready' after every chunk,
+        // so only `streaming` identifies this state.
+        if (nebulaCache.streaming || nebulaCache.phase !== 'ready') return;
+        // The write went to one connection; the sky may have been re-pointed
+        // since (settings change + a same-named collection on the new server).
+        // Refreshing through the stale closure's config would then show server
+        // A's points on server B's sky, so bail out unless BOTH the connection
+        // this sky was loaded from and the connection this closure would load
+        // through are the one the write hit.
+        if (writeBaseUrl !== undefined
+          && (nebulaLoadBaseUrl !== writeBaseUrl || config.baseUrl !== writeBaseUrl)) return;
+        const d = nebulaCache.data;
+        // No cloud yet (limit 0 / never loaded) or a window that was full:
+        // nothing new would become visible.
+        if (!d || !Array.isArray(d.points) || d.truncated) return;
+        // Fresh effective amount, read now: the live toolbar may belong to a
+        // different instance than this render's `limit` state.
+        const cfg = readConfig();
+        const amount = Math.min(clampLoadPoints(cfg.nebulaPoints), clampQuota(cfg.nebulaMaxPoints));
+        if (amount <= 0) return;
+        // keepToast: the result (and its failed-point list, which never
+        // auto-dismisses) has to survive the reload this write triggered.
+        loadCollection([collection], amount, { keepToast: true });
+      };
 
       const commitLimit = () => {
         // Deliberately does NOT clear the toast here. This runs on every blur —
@@ -4294,15 +4729,21 @@ window.__ModuleLoader__.load({
       }, [sessionId]);
 
       const runExtract = async () => {
-        if (extracting || extractProgress !== null || extractDialog !== null || sel.length === 0) return;
+        // Guard against the SYNCHRONOUS cache, not the render snapshot: two
+        // clicks in the same tick both see the same stale `extracting === false`
+        // before React re-renders, which used to fire two model round-trips
+        // (BUGLIST B06 family — state that must be authoritative across
+        // instances lives in nebulaCache).
+        const guard = nebulaCache.extractState;
+        if (guard.extracting || guard.progress !== null || guard.dialog !== null
+          || extracting || extractProgress !== null || extractDialog !== null || sel.length === 0) return;
         // Same guard as runSearch: no embedding service means the write half can
         // never succeed, so the wizard opens BEFORE any model call or dialog.
         if (config.embUrl.trim() === '' || config.embModel.trim() === '') { setEmbWizardOpen(true); return; }
         uExtract({ error: null, result: null, fallback: null, notice: null });
         const collection = sel[0];
-        const positions = readExtractPos();
-        const recorded = positions[sessionId];
-        const collected = collectSessionText(sessionId, typeof recorded === 'number' ? recorded : -1);
+        const recorded = readExtractRecord(sessionId);
+        const collected = collectSessionText(sessionId, recorded);
         if (collected === null) { uExtract({ error: t('extractSessionUnreadable') }); return; }
         if (collected.total === 0) { uExtract({ error: t('extractNoMessages') }); return; }
         // A recorded position at the end of the session is the "nothing new"
@@ -4325,6 +4766,20 @@ window.__ModuleLoader__.load({
         try {
           const remote = extractRemote();
           if (remote === null) throw new Error('EXTRACT_NO_REMOTE');
+          // Which model this run will use. Asked BEFORE the model call so the
+          // dialog can show it, and asked at all so a user who just switched
+          // the dropdown can confirm the switch took effect. Purely
+          // informational: an older Host half without this endpoint, or any
+          // failure here, must not cost the user the extraction.
+          let usedRoute = null;
+          if (typeof remote.route === 'function') {
+            try {
+              const answer = await remoteCall(() => remote.route(sessionId));
+              if (answer && answer.ok === true && typeof answer.value === 'string' && answer.value !== '') {
+                usedRoute = answer.value;
+              }
+            } catch (e) { usedRoute = null; }
+          }
           const candidates = [];
           for (let i = 0; i < segments.length; i++) {
             const text = unwrapRemote(await remoteCall(() => remote.summarize(sessionId, segments[i])));
@@ -4339,10 +4794,20 @@ window.__ModuleLoader__.load({
             // dedupe rather than failing a flow whose points already exist.
             let merged = null;
             if (typeof remote.mergePoints === 'function') {
-              try {
-                merged = parsePoints(unwrapRemote(await remoteCall(() => remote.mergePoints(sessionId, candidates.join('\n')))));
-              } catch (e) {
-                merged = null;
+              const mergeInput = candidates.join('\n');
+              // Same Host cap as summarize: check before spending a round-trip
+              // on a request the Host is certain to reject.
+              if (utf8Bytes(mergeInput).length <= EXTRACT_HOST_MAX_BYTES) {
+                try {
+                  merged = parsePoints(unwrapRemote(await remoteCall(() => remote.mergePoints(sessionId, mergeInput))));
+                } catch (e) {
+                  // Only "this piece of the Host half is unusable" degrades to
+                  // the client dedupe. A real model failure stays a failure:
+                  // silently swapping in the un-merged candidates would hide a
+                  // 401 behind a slightly worse list (BUGLIST B40).
+                  if (!isNoRemote(e)) throw e;
+                  merged = null;
+                }
               }
             }
             // An answered merge is authoritative even when it is empty: falling
@@ -4360,8 +4825,10 @@ window.__ModuleLoader__.load({
               collection: collection,
               points: points,
               total: collected.total,
+              head: collected.head,
               from: collected.from,
               newCount: collected.messages.length,
+              route: usedRoute,
             },
           });
         } catch (e) {
@@ -4370,7 +4837,7 @@ window.__ModuleLoader__.load({
           // itself. Only that one signal diverts here — a real summarize
           // failure must reach the user as an error, not as a panel that says
           // "your DSH is too old".
-          if (e && e.message === 'EXTRACT_NO_REMOTE') {
+          if (isNoRemote(e)) {
             uExtract({ fallback: { prompt: EXTRACT_PROMPT, text: formatExtractText(collected.messages) } });
           } else {
             uExtract({ error: (e && e.message) || String(e) });
@@ -4387,15 +4854,36 @@ window.__ModuleLoader__.load({
         const failed = [];
         let ok = 0;
         uExtract({ progress: { done: 0, total: points.length } });
-        for (let i = 0; i < points.length; i++) {
+        // One PUT carries up to WRITE_BATCH points: a 20-point extract used to
+        // cost 20 round-trips (each with its own 10s timeout window), and the
+        // Qdrant upsert body takes an array anyway. Embedding stays per point —
+        // that is where the time actually goes — but the write is batched.
+        const batch = [];
+        const flush = async () => {
+          if (batch.length === 0) return;
+          const pending = batch.slice();
+          batch.length = 0;
+          try {
+            await apiRequest('PUT', writeCfg, '/collections/' + encodeURIComponent(collection) + '/points',
+              { points: pending.map((p) => p.record) });
+            ok += pending.length;
+          } catch (e) {
+            // A batch failure is reported per point: the user has to see which
+            // contents did not land, and the retry path re-writes by content.
+            const message = (e && e.message) || String(e);
+            for (let k = 0; k < pending.length; k++) failed.push({ content: pending[k].content, message: message });
+          }
+        };
+        let aborted = false;
+        for (let i = 0; i < points.length && !aborted; i++) {
           const point = points[i];
           try {
             const vector = await embedText(writeCfg, point);
             const id = await extractPointId(point);
             const payload = { content: point, source: 'session-extract', timestamp: new Date().toISOString() };
-            await apiRequest('PUT', writeCfg, '/collections/' + encodeURIComponent(collection) + '/points',
-              { points: [{ id: id, vector: vector, payload: payload }] });
-            ok++;
+            batch.push({ content: point, record: { id: id, vector: vector, payload: payload } });
+            if (batch.length >= EXTRACT_WRITE_BATCH) await flush();
+            ok += 0; // counted at flush time
           } catch (e) {
             // The embedding service vanishing mid-write is not a per-point
             // failure: open the wizard once and mark the rest as pending,
@@ -4403,9 +4891,12 @@ window.__ModuleLoader__.load({
             // point (AGENTS.md: every embedding entry point must route to the
             // wizard).
             if (e && e.message === 'NEED_EMB_CONFIG') {
+              // Flush what already succeeded before handing over to the wizard.
+              await flush();
               setEmbWizardOpen(true);
               const reason = t('extractNeedsEmb');
               for (let k = i; k < points.length; k++) failed.push({ content: points[k], message: reason });
+              aborted = true;
               break;
             }
             // Keep the content together with its error: a partial failure must
@@ -4415,6 +4906,7 @@ window.__ModuleLoader__.load({
           }
           uExtract({ progress: { done: i + 1, total: points.length } });
         }
+        await flush();
         return { ok: ok, failed: failed };
       };
 
@@ -4437,15 +4929,35 @@ window.__ModuleLoader__.load({
         // "no new messages" answer. Failed points are not lost either way: the
         // result panel keeps them and offers a retry that re-writes them
         // without calling the model again.
-        if (outcome.ok > 0) writeExtractPos(job.sessionId, job.total);
-        uExtract({
-          progress: null, dialog: null,
-          result: {
-            ok: outcome.ok, failed: outcome.failed,
-            collection: job.collection, total: job.points.length,
-            sessionId: job.sessionId,
-          },
-        });
+        if (outcome.ok > 0) writeExtractPos(job.sessionId, job.total, job.head);
+        // A successful write changes two surfaces that are not this one: the
+        // right-bar list (its point count is now stale) and the sky itself.
+        // Mark + notify before anything else can throw, so a scrolled-out
+        // sidebar still learns about it on its next mount (countDirty is
+        // module-level), and reload the sky only if it can actually show the
+        // new points (see reloadAfterWrite).
+        if (outcome.ok > 0) {
+          markCountsDirty(writeCfg.baseUrl, job.collection);
+          notifyDataChanged({
+            kind: 'points-written', collections: [job.collection],
+            baseUrl: writeCfg.baseUrl, delta: outcome.ok,
+          });
+        }
+        const summary = {
+          ok: outcome.ok, failed: outcome.failed,
+          collection: job.collection, total: job.points.length,
+          // The message-side bookkeeping the retry path needs: `total` above
+          // is the POINT count, and writing that as the position would rewind
+          // it to <= 20 (BUGLIST B40).
+          msgTotal: job.total, head: job.head,
+          sessionId: job.sessionId,
+        };
+        rememberExtractFailures(job.sessionId, summary);
+        uExtract({ progress: null, dialog: null, result: summary });
+        // Only an actual write can add stars; a total failure wrote nothing.
+        // keepToast keeps the result toast -- failed points included -- on
+        // screen through the reload (see loadCollection's third parameter).
+        if (outcome.ok > 0) reloadAfterWrite(job.collection, writeCfg.baseUrl);
       };
 
       const retryExtract = async () => {
@@ -4459,15 +4971,32 @@ window.__ModuleLoader__.load({
         // a successful retry has to move it now — otherwise the next run
         // re-summarizes the same messages. Writing the same value twice is a
         // no-op, so the partial-failure case is covered by the same line.
-        if (outcome.ok > 0 && typeof res.sessionId === 'string') writeExtractPos(res.sessionId, res.total);
+        // `msgTotal`/`head` are the MESSAGE counts (job.total), never the point
+        // count: mixing the two units rewinds the position (BUGLIST B40).
+        if (outcome.ok > 0 && typeof res.sessionId === 'string'
+          && typeof res.msgTotal === 'number') writeExtractPos(res.sessionId, res.msgTotal, res.head);
+        if (outcome.ok > 0) {
+          markCountsDirty(writeCfg.baseUrl, res.collection);
+          notifyDataChanged({
+            kind: 'points-written', collections: [res.collection],
+            baseUrl: writeCfg.baseUrl, delta: outcome.ok,
+          });
+        }
+        const next = {
+          ok: res.ok + outcome.ok, failed: outcome.failed,
+          collection: res.collection, total: res.total,
+          msgTotal: res.msgTotal, head: res.head,
+          sessionId: res.sessionId,
+        };
         uExtract({
           progress: null,
-          result: {
-            ok: res.ok + outcome.ok, failed: outcome.failed,
-            collection: res.collection, total: res.total,
-            sessionId: res.sessionId,
-          },
+          result: next,
         });
+        rememberExtractFailures(res.sessionId, next);
+        // A retry may be the first write that landed, so the same rule applies.
+        // res.collection is the ORIGINAL target; the current sky is re-checked
+        // inside reloadAfterWrite.
+        if (outcome.ok > 0) reloadAfterWrite(res.collection, writeCfg.baseUrl);
       };
 
       const cancelExtract = () => {
@@ -4506,6 +5035,9 @@ window.__ModuleLoader__.load({
         // Only the card background dismisses; the retry / close links stop
         // propagation through their own click handlers below.
         onPointerDown: () => { if (!toastIsTodo) clearExtractToast(); },
+        // Announced politely: the toast appears without focus moving, so a
+        // screen-reader user would otherwise never learn the run finished.
+        role: 'status', 'aria-live': 'polite',
         style: {
           position: 'absolute', left: 12, top: 36,
           maxWidth: toastIsTodo ? 460 : 340,
@@ -4937,6 +5469,10 @@ window.__ModuleLoader__.load({
           st.textContent = '.dshq-btn{transition:background .12s ease;border:1px solid var(--dsw-alias-border-l3);background:var(--dsw-alias-bg-layer-1)}'
             + '@media (hover:hover){.dshq-btn:hover{background:var(--dsw-alias-interactive-bg-hover)}}'
             + '.dshq-btn:active{background:var(--dsw-alias-interactive-bg-active)}'
+            // Disabled state: without this a blocked button looks identical to
+            // an idle one and the click just does nothing (BUGLIST B40).
+            + '.dshq-btn:disabled{opacity:.5;cursor:default}'
+            + '.dshq-btn:disabled:hover{background:var(--dsw-alias-bg-layer-1)}'
             // Keyboard focus ring: same inset-outline language the host uses
             // (token-driven so it follows theme changes; offset -2px hugs the
             // rounded corners instead of spilling outside them).

@@ -5,6 +5,7 @@
  * namespace: 'qdrantExtract'
  * remote methods (all positional string params, plain multiline string returns):
  *   ping()                             -> 'pong'
+ *   route(sessionId)                   -> '<provider>/<model>' the next extraction would use
  *   summarize(sessionId, text)         -> one point per line, at most 10 lines
  *   mergePoints(sessionId, candidates) -> one point per line, at most 20 lines
  *
@@ -36,8 +37,10 @@
  *       source-mode discovery (dsh-api-gateway/src/index.ts:891-917) exactly
  *       like an official TypertRemoteService subclass.
  *
- * Model routing follows the active conversation: the session's latest logged
- * `request/header` event carries { provider, model } in `config`
+ * Model routing follows the active conversation, strongest source first: the
+ * live Agent's own `model.current()` (the object the picker writes through, so
+ * a switch counts immediately), then the durable `modelSelection` session
+ * projection, then the last logged `request/header` event
  * (dsh-session/src/index.ts:1000-1016; capture pattern from
  * dsh-session-title/src/index.ts:470-471, the resolveRoute fallback of
  * dsh-session-title-llm/src/index.ts:184-195).
@@ -94,7 +97,7 @@ const MERGE_SYSTEM =
  */
 function requireText(name, value) {
   if (typeof value !== 'string' || value.trim().length === 0) {
-    throw new Error(`qdrantExtract: ${name} 必须是非空字符串`)
+    throw remoteError(`${name} 必须是非空字符串`, 'qdrant-extract/bad-argument')
   }
   return value
 }
@@ -106,11 +109,43 @@ function requireText(name, value) {
  * (dsh-typert-protocol/src/remote-error.ts:40-48), which requires the
  * `isDSHRemoteError` flag.
  */
-function remoteError(message, code) {
+function remoteError(message, code, details) {
   const error = new Error(message)
   error.isDSHRemoteError = true
   error.code = code
+  // `details` is NOT optional on the wire even though remoteErrorOf() ignores it
+  // here. The Gateway forwards the field verbatim
+  // (dsh-api-gateway/src/index.ts:1519 `details: remote.details`), JSON drops an
+  // undefined value, and the client then rejects the envelope as malformed:
+  // `connection: invalid server-response failure`
+  // (dsh-client-connection/src/client/rpc.ts:159-162 requires isRecord(details)).
+  // Without this every coded failure would arrive as an English TypeError
+  // instead of its message. Must be a plain object, never null/undefined/array.
+  error.details = details !== null && typeof details === 'object' && !Array.isArray(details)
+    ? details
+    : {}
   return error
+}
+
+/**
+ * Structural probe for an already-coded RemoteError, mirroring
+ * dsh-typert-protocol/src/remote-error.ts:40-48 (marker + string code, no
+ * instanceof so a class copy in another realm still matches). Used to rethrow
+ * a coded error untouched instead of re-wrapping it.
+ */
+function remoteErrorOf(value) {
+  return typeof value === 'object' && value !== null
+    && value.isDSHRemoteError === true
+    && typeof value.code === 'string'
+    ? value
+    : undefined
+}
+
+/** Fresh message id; global `crypto.randomUUID` needs Node 19+. */
+function randomMessageId() {
+  const uuid = globalThis.crypto?.randomUUID
+  if (typeof uuid === 'function') return uuid.call(globalThis.crypto)
+  return `qdrant-${Date.now().toString(16)}-${Math.random().toString(16).slice(2, 10)}`
 }
 
 /**
@@ -123,7 +158,10 @@ function remoteError(message, code) {
 function deadline(timeoutMs, code) {
   const controller = new AbortController()
   const timer = setTimeout(() => {
-    const error = new Error(`${code} after ${timeoutMs}ms`)
+    // The reason is internal only: `generatePoints` converts an aborted signal
+    // into a `remoteError` with a user-facing message, so the code stays a
+    // structured field instead of leaking into the text the user reads.
+    const error = new Error(`deadline exceeded after ${timeoutMs}ms`)
     error.code = code
     controller.abort(error)
   }, timeoutMs)
@@ -134,21 +172,163 @@ function deadline(timeoutMs, code) {
 }
 
 /**
- * Capture the model route of the active conversation. Returns
- * `{ provider, model }` from the session's latest logged request header, or
- * throws the client-visible NO_ROUTE_MESSAGE error.
+ * Capture the model route of the active conversation, or throw the
+ * client-visible NO_ROUTE_MESSAGE error.
+ *
+ * Three sources, strongest first. A user who switches the model in the picker
+ * and sends nothing creates a state the request log cannot describe:
+ * `request/header` only records models that actually SENT a request
+ * (dsh-agent-loop/src/agent.ts:681-697 appends it once per epoch and skips it
+ * while the header is unchanged), so `requestHeader()` still points at the
+ * PREVIOUS route. `model/selection` is log-only (dsh-agent/src/types.ts:121)
+ * and never reaches that fold. Hence:
+ *
+ *   1. the live Agent's own selection -- `ctx.agents.get(id).model.current()`.
+ *      This is the same object the picker writes through
+ *      (`agent.model.select()` in dsh-api-session-controller/src/commands.ts:179,
+ *      read back as `pending ?? lastUsed` in
+ *      dsh-agent/src/model-selection.ts:117-120), so it is correct the instant
+ *      the dropdown changes, with no log or projection round-trip;
+ *   2. the `modelSelection` session projection, which is the durable copy of
+ *      the same fact and still answers after the Agent was released;
+ *   3. `requestHeader()`, the last route that actually served a request.
+ *
+ * @returns `{ provider, model, reasoningEffort? }`.
  */
 function resolveSessionRoute(ctx, sessionId) {
   const session = ctx.sessions.get(sessionId)
-  if (session === undefined) throw new Error(NO_ROUTE_MESSAGE)
+  if (session === undefined) throw remoteError(NO_ROUTE_MESSAGE, 'qdrant-extract/no-route')
+  const live = readLiveAgentRoute(ctx, sessionId, session)
+  if (live !== null) return live
+  const selected = readSelectedRoute(ctx, session)
+  if (selected !== null) return selected
+  // Fallback for a session that never recorded a selection (fresh, or a log
+  // predating the projection): the last request header is still the best
+  // available answer, and it is exactly what this function used to return.
   const header = session.requestHeader()
   const config = header?.config
   if (config === null || typeof config !== 'object'
     || typeof config.provider !== 'string' || config.provider.length === 0
     || typeof config.model !== 'string' || config.model.length === 0) {
-    throw new Error(NO_ROUTE_MESSAGE)
+    throw remoteError(NO_ROUTE_MESSAGE, 'qdrant-extract/no-route')
   }
   return { provider: config.provider, model: config.model }
+}
+
+/**
+ * Read the model the LIVE Agent for this session would use for its next step.
+ *
+ * `agent.model.current()` is the exact reader the agent loop itself uses to
+ * begin step preparation (dsh-agent/src/model-selection.ts:105-110): it
+ * returns `pending ?? lastUsed` from the session projection and falls back to
+ * the Agent's live options. The picker writes through the same object
+ * (`agent.model.select()`), so this answer is correct the moment the dropdown
+ * changes -- no request has to be sent first.
+ *
+ * This is the strongest source and the one the user actually means by "the
+ * model I just switched to". It still cannot answer for a session whose Agent
+ * was released (switching conversations detaches them), which is why the
+ * projection read below exists as the durable second source.
+ *
+ * Reached through `ctx.reflect.get` for the same reason as the projection:
+ * adding 'agents' to `static inject` would make the whole host half dormant on
+ * any embedder without the agent plugin, and a degraded extraction is better
+ * than a plugin that never activates.
+ *
+ * @returns `{ provider, model, reasoningEffort? }` or null when unreadable.
+ */
+function readLiveAgentRoute(ctx, sessionId, session) {
+  let agents
+  try {
+    agents = ctx.reflect.get('agents')
+  } catch (ignored) {
+    return null
+  }
+  if (agents === null || typeof agents !== 'object') return null
+  if (typeof agents.get !== 'function') return null
+  let agent
+  try {
+    agent = agents.get(sessionId)
+  } catch (ignored) {
+    return null
+  }
+  if (agent === null || typeof agent !== 'object') return null
+  // Guard against a registry that answers with a different session's agent.
+  const owned = agent.session
+  if (owned !== undefined && owned !== session && owned?.id !== sessionId) return null
+  const model = agent.model
+  if (model === null || typeof model !== 'object' || typeof model.current !== 'function') return null
+  let pick
+  try {
+    pick = model.current()
+  } catch (ignored) {
+    return null
+  }
+  return toRoute(pick)
+}
+
+/**
+ * Validate one `{ provider, model }` pick and narrow it to a route.
+ * @returns `{ provider, model, reasoningEffort? }` or null when incomplete.
+ */
+function toRoute(pick) {
+  if (pick === null || typeof pick !== 'object') return null
+  if (typeof pick.provider !== 'string' || pick.provider.length === 0) return null
+  if (typeof pick.model !== 'string' || pick.model.length === 0) return null
+  const route = { provider: pick.provider, model: pick.model }
+  // Reasoning effort is part of the selection but not of the route identity:
+  // carry it through when present so an explicit choice is honoured instead of
+  // silently falling back to the adapter default.
+  if (typeof pick.reasoningEffort === 'string' && pick.reasoningEffort.length > 0) {
+    route.reasoningEffort = pick.reasoningEffort
+  }
+  return route
+}
+
+/**
+ * Read the model the user currently has SELECTED for a session.
+ *
+ * Source of truth: the `modelSelection` session projection
+ * (dsh-agent/src/model-selection.ts:72-90, stateVersion 3, registered by
+ * dsh-agent-loop/src/index.ts:333). Its wire view is
+ * `{ lastUsed, next }` where `next = pending ?? lastUsed` -- `pending` being a
+ * selection appended by the picker but not yet consumed by a request, which is
+ * precisely the "I just switched models" case.
+ *
+ * Reached through `ctx.reflect.get` rather than `ctx.sessionProjections` so the
+ * service does NOT have to join `static inject`: every inject entry is an
+ * activation gate for the whole host half, and this feature must keep working
+ * on an embedder that ships without the projection runtime. Absent service,
+ * unregistered key, older projection version or a throwing read all degrade to
+ * `null`, and the caller falls back to the request header.
+ *
+ * @returns `{ provider, model }` when a complete selection is readable, else null.
+ */
+function readSelectedRoute(ctx, session) {
+  let projections
+  try {
+    // `reflect.get` is the documented no-inject read (cordis/src/reflect.ts:240-249)
+    // and returns undefined unless the providing fiber is active.
+    projections = ctx.reflect.get('sessionProjections')
+  } catch (ignored) {
+    return null
+  }
+  if (projections === null || typeof projections !== 'object') return null
+  if (typeof projections.snapshot !== 'function') return null
+  let snapshot
+  try {
+    // Passing the key list keeps the read to one unit; `snapshot` is synchronous
+    // and folds only what it is asked for (dsh-session-projection/src/index.ts:514-528).
+    snapshot = projections.snapshot(session, ['modelSelection'])
+  } catch (ignored) {
+    return null
+  }
+  const values = snapshot?.values
+  if (values === null || typeof values !== 'object') return null
+  const view = values.modelSelection
+  if (view === null || typeof view !== 'object') return null
+  const pick = view.next ?? view.lastUsed
+  return toRoute(pick)
 }
 
 /**
@@ -158,31 +338,34 @@ function resolveSessionRoute(ctx, sessionId) {
  * usable, while first-prompt title extraction needs a complete title.
  */
 function assertTerminalFinish(finish) {
-  if (finish === undefined) throw new Error('qdrantExtract: 模型响应缺少结束帧')
+  if (finish === undefined) throw remoteError('模型响应缺少结束帧', 'qdrant-extract/model-failed')
   if (finish.kind === 'stop' || finish.kind === 'max-tokens') return
-  if (finish.kind === 'tool-calls') throw new Error('qdrantExtract: 模型返回了意外的工具调用')
+  if (finish.kind === 'tool-calls') throw remoteError('模型返回了意外的工具调用', 'qdrant-extract/model-failed')
   if (finish.kind === 'error' || finish.kind === 'aborted') {
     const failure = finish.failure ?? {}
     throw remoteError(
-      failure.message ?? 'qdrantExtract: 模型调用失败',
+      failure.message ?? '模型调用失败',
       'qdrant-extract/model-failed',
     )
   }
-  throw new Error(`qdrantExtract: 未知的模型结束原因 ${String(finish.kind)}`)
+  throw remoteError(`未知的模型结束原因 ${String(finish.kind)}`, 'qdrant-extract/model-failed')
 }
 
 /**
  * Turn raw model output into clean point lines: trim, strip leading list
  * markers (models occasionally add them despite the prompt), drop empties,
  * drop whitespace-insensitive duplicates, and cap the line count.
+ *
+ * The marker stripper covers what models actually emit in the wild: `-`, `*`,
+ * `•`, `1.`, `1)`, `1、`, `(1)`, `1．`, `**1.**` and the circled digits `①`-`⑳`.
+ * A leading decimal number is NOT a marker (`1.5 倍` keeps its `1`), and the
+ * strip is single-shot so a point that legitimately starts with `*` survives.
  */
 function normalizeLlmLines(output, maxLines) {
   const seen = new Set()
   const lines = []
   for (const raw of output.split(/\r?\n/)) {
-    let line = raw.trim()
-    if (line.length === 0) continue
-    line = line.replace(/^\d+[.、)．]\s*/, '').replace(/^[-*•]\s+/, '').trim()
+    const line = stripListMarker(raw.trim())
     if (line.length === 0) continue
     const key = line.toLowerCase().replace(/\s+/g, '')
     if (seen.has(key)) continue
@@ -191,6 +374,31 @@ function normalizeLlmLines(output, maxLines) {
     if (lines.length >= maxLines) break
   }
   return lines
+}
+
+/**
+ * Strip ONE leading list marker and the surrounding markdown emphasis.
+ * Deliberately conservative: `1.5 倍` and `*emphasised*` keep their first
+ * character, because a wrong strip silently corrupts the point text (and the
+ * UUIDv5 id derived from it).
+ */
+function stripListMarker(text) {
+  let line = text
+  // `**1.** foo` / `**- foo**` -> unwrap the bold first, then the marker.
+  const bold = /^\*\*(.+)\*\*$/.exec(line)
+  if (bold !== null) line = bold[1].trim()
+  const circled = /^([①-⑳])\s*/.exec(line)
+  if (circled !== null) return line.slice(circled[0].length).trim()
+  // Bullet markers want a following space; numeric ones may end with `.`
+  // directly before text only when a space follows (so `1.5` stays intact).
+  // The CJK separators `、` and `．` carry the list meaning themselves, so
+  // they must be stripped even without a space (`1、要点`); a bare `.` never
+  // is, which is what keeps decimals whole.
+  const bullet = /^[-*•·]\s+/.exec(line)
+  if (bullet !== null) return line.slice(bullet[0].length).trim()
+  const numbered = /^(?:\d{1,3}\s*[、．]|\d{1,3}[.]\s+|\d{1,3}\)\s*|\(\d{1,3}\)\s*|\d{1,3}\s+)/.exec(line)
+  if (numbered !== null) return line.slice(numbered[0].length).trim()
+  return line.trim()
 }
 
 /**
@@ -281,7 +489,10 @@ export default class QdrantExtractService {
   /** Throw the recorded assembly failure, or return normally when healthy. */
   requireAssembly() {
     if (this.assemblyError !== null) {
-      throw new Error(`qdrantExtract: 服务装配失败（${this.assemblyError.message}）`)
+      throw remoteError(
+        `会话提炼服务装配失败（${this.assemblyError.message}）`,
+        'qdrant-extract/unavailable',
+      )
     }
   }
 
@@ -289,6 +500,24 @@ export default class QdrantExtractService {
   async ping() {
     this.requireAssembly()
     return 'pong'
+  }
+
+  /**
+   * Report the model route that extraction would use right now, as
+   * `'<provider>/<model>'`, without calling the model.
+   *
+   * This exists so the user can SEE which model the next extraction will use
+   * and confirm a switch took effect before spending a round-trip (and,
+   * on a metered provider, money). The dialog shows it; nothing else reads it.
+   *
+   * @param sessionId - active conversation id.
+   * @returns provider and model joined by '/'.
+   */
+  async route(sessionId) {
+    this.requireAssembly()
+    requireText('sessionId', sessionId)
+    const route = resolveSessionRoute(this.ctx, sessionId)
+    return route.provider + '/' + route.model
   }
 
   /**
@@ -314,7 +543,7 @@ export default class QdrantExtractService {
       await this.generatePoints(sessionId, SUMMARIZE_SYSTEM, input, signal),
       MAX_SUMMARY_POINTS,
     )
-    if (lines.length === 0) throw new Error('qdrantExtract: 模型没有返回有效要点')
+    if (lines.length === 0) throw remoteError('模型没有返回有效要点', 'qdrant-extract/empty-output')
     return lines.join('\n')
   }
 
@@ -336,7 +565,7 @@ export default class QdrantExtractService {
       await this.generatePoints(sessionId, MERGE_SYSTEM, input, signal),
       MAX_MERGED_POINTS,
     )
-    if (lines.length === 0) throw new Error('qdrantExtract: 模型没有返回有效要点')
+    if (lines.length === 0) throw remoteError('模型没有返回有效要点', 'qdrant-extract/empty-output')
     return lines.join('\n')
   }
 
@@ -346,33 +575,61 @@ export default class QdrantExtractService {
    * route from the session's captured header, 60 s deadline, prepared call
    * with a frozen options object carrying `...call.config`, and text-only
    * stream assembly over text-delta chunks.
+   *
+   * Every failure leaves this method as a `remoteError` with a stable code:
+   * the Gateway forwards `error.code` only for a DSH RemoteError, and anything
+   * else reaches the user as `gateway/internal` -- a code that explains
+   * nothing about what to do next.
    */
   async generatePoints(sessionId, system, input, callerSignal) {
     const bytes = Buffer.byteLength(input, 'utf8')
     if (bytes > MAX_INPUT_BYTES) {
-      throw new Error(`qdrantExtract: 输入超过 ${MAX_INPUT_BYTES} 字节上限`)
+      throw remoteError(`输入超过 ${MAX_INPUT_BYTES} 字节上限`, 'qdrant-extract/too-long')
     }
     const route = resolveSessionRoute(this.ctx, sessionId)
     const dl = deadline(CALL_TIMEOUT_MS, 'qdrant-extract/call-timeout')
+    // Only a real AbortSignal can be merged: AbortSignal.any throws a
+    // TypeError for anything else (a cross-realm wrapper, a cancel token),
+    // which would escape as gateway/internal.
+    const caller = callerSignal !== null
+      && typeof callerSignal === 'object'
+      && typeof callerSignal.addEventListener === 'function'
+      ? callerSignal
+      : undefined
     try {
       // The Gateway-injected cancellation signal and our own deadline are
       // merged, so closing the client side aborts the model call instead of
       // leaving it to burn the full timeout.
-      const signal = callerSignal
-        ? AbortSignal.any([callerSignal, dl.signal])
+      const signal = caller !== undefined
+        ? AbortSignal.any([caller, dl.signal])
         : dl.signal
       const call = await this.ctx.llm.prepareCall(
-        { provider: route.provider, model: route.model, maxTokens: MAX_OUTPUT_TOKENS },
+        {
+          provider: route.provider,
+          model: route.model,
+          // Honour an explicit reasoning effort from the user's selection;
+          // omitted means "adapter default", never inherited from the last
+          // request (dsh-agent/src/model-selection.ts:57-60 makes the same
+          // distinction when it folds a request header).
+          ...route.reasoningEffort === undefined ? {} : { reasoningEffort: route.reasoningEffort },
+          maxTokens: MAX_OUTPUT_TOKENS,
+        },
         signal,
       )
       const options = Object.freeze({
         ...call.config,
         // Hand-rolled createUserMessage equivalent
         // (dsh-llm/src/message.ts:246-256): frozen user message with a fresh id.
+        // `crypto.randomUUID` is a Node 19+ global; the fallback keeps the call
+        // alive on an older embedder instead of failing with a ReferenceError.
         messages: [{
           role: 'user',
-          id: crypto.randomUUID(),
+          id: randomMessageId(),
           content: [{ type: 'text', text: input }],
+          // MessageSource kinds are a merge-extensible sum type whose own docs
+          // say unknown kinds fall through consumer-side
+          // (dsh-llm/src/message.ts:103-115), so a producer-owned kind is the
+          // supported shape rather than a hack.
           source: { kind: 'qdrant-session-extract' },
         }],
         system,
@@ -393,6 +650,21 @@ export default class QdrantExtractService {
       signal.throwIfAborted()
       assertTerminalFinish(finish)
       return text
+    } catch (error) {
+      // Everything that can go wrong here -- our deadline, the caller closing
+      // the panel, a provider 401 / rate limit / dropped socket -- must leave
+      // as a coded RemoteError, otherwise the Gateway replaces it with
+      // `gateway/internal` and the user learns nothing (index.js contract in
+      // AGENTS.md 四之二, proved by BUGLIST B39-class experiments).
+      if (remoteErrorOf(error) !== undefined) throw error
+      if (dl.signal.aborted) {
+        throw remoteError(`模型调用超时（${Math.round(CALL_TIMEOUT_MS / 1000)} 秒）`, 'qdrant-extract/call-timeout')
+      }
+      if (caller !== undefined && caller.aborted) {
+        throw remoteError('已取消', 'qdrant-extract/cancelled')
+      }
+      const message = error instanceof Error ? error.message : String(error)
+      throw remoteError(message === '' ? '模型调用失败' : message, 'qdrant-extract/model-failed')
     } finally {
       dl.dispose()
     }
@@ -409,7 +681,7 @@ Object.defineProperty(QdrantExtractService.prototype, REMOTE_METHOD_DESCRIPTOR, 
   value: Object.freeze({
     version: 1,
     methods: Object.freeze(
-      ['ping', 'summarize', 'mergePoints'].map(method =>
+      ['ping', 'route', 'summarize', 'mergePoints'].map(method =>
         Object.freeze({ method, invocation: Object.freeze({ kind: 'direct' }) }),
       ),
     ),

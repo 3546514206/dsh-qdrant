@@ -261,3 +261,84 @@
 - **同轮核实（都读的是真实源码）**：①零 import 手写 class 会被 loader 正常实例化——cordis-plugin-loader/src/config/entry.ts:233-236 → `ctx.registry.plugin(plugin, config)` → Fiber 的 `isConstructor` 分支 `new runtime.callback(ctx, config)`，**全仓 `instanceof Service` 命中 0 处**，不要求继承官方基类；②`ctx.llm.prepareCall(config, signal?, configure?)` 的 config 形状是 `{provider, model, ...controls}`（dsh-llm/src/index.ts:975-981），第三个参数可选；③`ctx.sessions.get(id)` → `Session | undefined`（dsh-session/src/index.ts:1455）、`session.requestHeader()` → `EpochHeader | undefined`（同文件:1007）、`header.config.provider/model`（types.ts:246-248、262、264）；④客户端 `ctx.connection` 由 dsh-client-connection 提供（index.ts:336 `ctx.provide('connection', handle)`），`handle.rpc` 即 `ClientConnectionRpc`（index.ts:163、289）。
 - **启示**：①**手写 cordis 服务时 `inject` 不是可选的礼貌声明，而是服务可见性的开关**——没声明等于服务根本读不到，错误信息（"without inject"）也不会告诉你该补什么；②验证跨运行时契约优先用**真运行时对照实验**（真 Context + 真 service + 两种写法各跑一次），比读十遍文档可靠；③「零依赖手写官方基类」这条路可行（cordis 的符号全是 `Symbol.for` 全局注册），但必须逐条照抄基类的可见性契约（inject / provide / tracker / marker），漏一条就静默失灵。
 - **状态：修复已落地，验证不完整**。补上 `static inject` 之后只做了两类验证——真 cordis 的对照实验（证明 inject 语义）、以及静态/无头冒烟（`.tmp/host-smoke.mjs` 用假 ctx 驱动 index.js，装配无异常、方法可调、错误码正确）。**没有**在真实 DSH 里点按钮跑通一次完整提炼：GUI 需认证，宿主侧 RPC 端点从外部探活返回 401，端到端仍待用户在界面里验收。也就是说「补 inject 之后宿主方法能被网关正常调用」这一条目前只有源码链路支撑（gateway:401-416 → :901-902 → :1539-1579 → Reflect.apply），没有实测。
+
+### B40 · 会话提炼：位置单位写错导致位置倒退（2026-12-06 修复，build 20261206-64）
+- **现象**：部分失败后点「重试失败的点」，重试成功、点也确实写进了 Qdrant，但下次再点「提取会话」会把几十条已经提炼过的老消息重新送进模型——同一件事换了措辞就变成两条记忆。
+- **根因**：`retryExtract` 写位置时用的是 `res.total`，而 `res.total` 在 `confirmExtract` 里被赋成 **`job.points.length`（要点数，上限 20）**；正确值是 `job.total`（这次读到的消息条数）。`confirmExtract` 用的是对的，只有重试路径错。位置存储的单位是「带文本的消息条数」，写进一个 ≤20 的点数等于把进度倒退回去。三名审查员（核心逻辑 / UI 状态机 / 规格符合性）独立命中同一行，其中规格审查把它列为 23 个场景里唯一未满足的一项。
+- **修复**：`result` 增 `msgTotal`（= `job.total`）与 `head`，重试路径改写 `writeExtractPos(res.sessionId, res.msgTotal, res.head)`；`total` 保持原语义（点数，UI 用它显示）。命名上把两种「总数」分开，是因为它们本来就不可互换。
+- **同轮一并修的（同一处设计的连带问题）**：
+  - **位置只按条数比 → 中间删/插消息会漏提炼**。可复现：`[m0..m4]` 记 pos=2，用户删掉 m1 后会话变 `[m0,m2,m3,m4]`，total=4 ≥ 2 判定位置仍有效 → 只收 m3、m4，**m2 永远提不到**。修复：位置记录从裸数字改成 `{count, head}`，`head` 存「第 count-1 条消息」的指纹（`role|text` 折叠空白后取前 80 字）；下次读的时候先验指纹，对不上就回退全量。旧版纯数字记录当作「只在 count 上有效」继续兼容，不会触发一次全量重提炼。
+  - **失败列表被页签切换抹掉**：位置已经推进，失败的点只在 toast 里，`clearExtractToast()` 一执行就永久丢了。修复：按 sessionId 存进模块级 `extractFailedBySession`（LRU，最多 20 个会话），挂载时取回。
+- **启示**：①**同一个名词在两条字段里指两种东西时，必须改名**——`total` 一个是要点数一个是消息数，肉眼看不出来，写进持久化存储才炸；②凡是「写进存储的进度」，值必须能在读回时被验证：只存计数等于假设会话是只增不改的，而这个假设对聊天记录根本不成立；③「唯一副本」类状态不能挂在一次性 UI 上，toast 会消失、页签会切换，得有自己的落点。
+
+### B41 · Host 半错误码只透传了一半，用户永远只看到 gateway/internal（2026-12-06 修复，build 20261206-64）
+- **现象**：会话提炼失败时，界面只有一句 `gateway/internal`——模型没配、路由缺失、超时、限流、断网，全是同一句话。而客户端明明写了「无可用路由时给一句可操作提示」的逻辑，那段文案一次都没露过面。
+- **根因**：DSH 网关只在错误被判定为 RemoteError 时才透传 `code`/`message`（`dsh-api-gateway/src/index.ts:1516-1529` 的 `rpcFailure`），判定条件是**结构化**的——`isDSHRemoteError === true` 且 `code` 是字符串（`dsh-typert-protocol/src/remote-error.ts:40-49` 的 `remoteErrorOf`，不用 instanceof）。而 index.js 里 11 个错误出口只有 1 个走了 `remoteError()`，其余全是裸 `new Error`；`deadline()` 造的 abort reason 只带 `error.code`、没有标记位，`signal.throwIfAborted()` 抛出来也没有 catch 转换，于是超时与取消也一并变成 `gateway/internal`。`'qdrant-extract/call-timeout'` 那个 code 写在常量里，从头到尾是死代码。
+- **修复**（index.js，裸 `throw new Error(` 现在 0 处，`throw remoteError(` 14 处）：参数校验 → `qdrant-extract/bad-argument`；无路由 → `/no-route`；超时 → `/call-timeout`；取消 → `/cancelled`；装配失败 → `/unavailable`；模型侧一切（断网、401、限流、非正常结束、空要点）→ `/model-failed` 或 `/empty-output`；`generatePoints` 的 try 补 catch，按「已是 RemoteError 原样抛 → 自己的 deadline → 调用方取消 → 兜底 model-failed」四步判定。客户端的 `unwrapRemote` 同步改：`qdrant-extract/unavailable` 才降级到手动面板，其余 `qdrant-extract/*` 直接把 Host 给的中文 message 显示出来，不再掉进英文文本正则匹配。
+- **同轮顺带**：`prepareCall` 的第二个参数确实是取消信号（`dsh-llm/src/index.ts:975-979`，签名 `(config, signal?, configure?)`）；`MessageSource` 是 merge-extensible 的，`source: { kind: 'qdrant-session-extract' }` 是受支持写法（`dsh-llm/src/message.ts:103-115`）；`ctx.reflect.props` 是稳定公开字段（`dsh-typert-protocol/src/index.ts:273`、`dsh-api-gateway/src/index.ts:403/893` 都在读）；`crypto.randomUUID` 补了回退（Node 19+ 才有全局）；列表符号清洗重写成 `stripListMarker`，`1.5 倍` 不再被吃成 `5 倍`，`**1.**` / `①` / `(1)` 都能剥。
+- **启示**：①**只要框架靠标记位判断错误是否「可透传」，每一个错误出口都得走同一个包装函数**——漏一处不是少一条信息，是那一条永远退化成框架的兜底码；②写死的 code 常量要和实际 throw 的数量对得上，只有声明没有调用就是「功能看起来做了其实没做」；③静态核对（读 asar 源码行号）能定死契约，但「这条路径真的透传了」只有端到端点一次才算验过——本条修复后仍需用户在界面里验收一次。
+
+### B42 · 切模型不生效：提炼读的是「上次真正发请求的模型」而不是「当前选中的模型」（2026-12-06 修复）
+- **现象**：历史会话点「提取会话」，报 429（该会话上次请求用的模型已欠费）。用户在界面把模型切到另一个有额度的模型，再点提取，**仍然用旧模型**，切多少次都不生效。重启应用、重载插件都无效——因为问题不在缓存，在读取面。
+- **根因（分两段，后一段是前一段的假象）**：
+  - **第一段：错误信封缺 `details`，真实错误被遮住。** 网关对 RemoteError 是原样转发三个字段（`dsh-api-gateway/src/index.ts:1519` `{ code: remote.code, message: remote.message, details: remote.details }`），而客户端的失败分支校验 `isRecord(error.details)`（`dsh-client-connection/src/client/rpc.ts:159-162`，`isRecord` = 非 null 非数组的对象）。`remoteError()` 只设了 `isDSHRemoteError` 和 `code`，`details` 是 undefined → `JSON.stringify` 把这个键整个丢掉 → 客户端拿到 `{code, message}` → 抛 `TypeError('connection: invalid server-response failure')`。用户看到的那句英文**不是真实错误**，是信封畸形的报错。影响面是**全部 13 个错误出口**，不止某一种。
+  - **第二段：`requestHeader()` 天生不跟模型切换。** `Session.requestHeader()` 折叠的是 `request/header` 事件（`dsh-session/src/index.ts:994-1017`），而这个事件只在真正发请求时追加、且头没变就不写（`dsh-agent-loop/src/agent.ts:681-697`）。界面切模型写的是**另一条 log-only 事件** `model/selection`（`dsh-agent/src/types.ts:121`，注释明写 "Log-only: it never enters derived model history"；写入点 `dsh-agent/src/model-selection.ts:112-115`），永远不进那个折叠。于是「切了模型但没发消息」这个状态在 requestHeader 里根本不存在，读到的永远是上一次真正请求的模型——即那个欠费的。
+- **修复**：①`remoteError(message, code, details)` 兜底 `error.details = {}`（非对象/数组一律归一成 `{}`），13 个调用点不用改；②`resolveSessionRoute` 改读会话投影 `modelSelection`——`readSelectedRoute()` 经 `ctx.reflect.get('sessionProjections')` 取服务，`snapshot(session, ['modelSelection'])` 拿 `values.modelSelection`，取 `next ?? lastUsed`（`dsh-agent/src/model-selection.ts:72-90`，`wire.view` 就是 `{ lastUsed, next: pending ?? lastUsed }`，`pending` 正是「选了还没被请求消费」的那个）。读不到（服务缺失 / key 未注册 / 版本不符 / 读取抛错）一律返回 null，退回原来的 requestHeader 路径，行为与修复前完全一致。
+- **为什么用 `ctx.reflect.get` 而不是加进 `static inject`**：每个 inject 项都是整个 host 半的**激活闸门**（B39 的教训：缺任一服务则 fiber 不 ACTIVE）。`sessionProjections` 只用于一个可选增强，为它把整个功能变成「宿主必须带这个 service 才能启动」是过度耦合。`reflect.get` 是官方文档化的免 inject 读法（`cordis/src/reflect.ts:240-249`，注释 "Read a service from the store without the inject requirement"，`strict` 默认 true 只返回 active fiber 提供的实现）。
+- **验证**：`node --check` 通过；用假 ctx 跑了 7 个分支的对照测试——`pending` 存在时取新模型 ✓、`next` 为 null 时回落 `lastUsed` ✓、投影服务缺失时退回 header ✓、投影读取抛错时退回 header ✓、两者都没有时抛 `no-route` ✓、会话不存在抛 `no-route` ✓、`reflect.get` 本身抛 "without inject" 时仍能退回 header ✓。
+- **启示**：①**框架信封里「看起来可选」的字段，在协议另一端可能是必填的**——`remoteErrorOf` 不查 details，客户端校验器却查，两侧对同一个结构的宽容度可以完全不同，只读一侧源码会得出错误结论；②**「当前状态」和「上次行为」是两回事**：凡是读 `requestHeader` / 最后一条历史记录来推断当前配置的写法，都要先问「用户改了配置但没触发新记录」时会怎样；③诊断顺序应该是「先让错误透传，再看真实错误」——本轮第一段修完之前，所有排查都是在猜被遮住的那条信息；④同一个 bug 里可能同时存在「遮蔽层」和「真因」，只修一层就以为修完了，会把真因推到下一轮。
+
+### B43 · 投影是「持久副本」，不是「实时选择」：切完模型立刻提取仍读旧值（2026-12-06 修复，build 20261206-66）
+- **现象**：B42 修完（读 `modelSelection` 投影）之后，用户仍要求「切换模型之后，提取会话动作要能够获取到切换后的模型」。说明投影这条路在当前场景下也不够——它不是在界面切换的那一刻就写进去的，而是要等 `model/selection` 事件被追加、再被投影折叠之后才有值。
+- **根因**：**投影读的是「会话里已经记录下来的事实」，而用户手里那个下拉框改的是「Agent 对象的当前选择」。** 两者的时间差就是「选择已生效、事件还没落」的那一段。`AgentModel.current()`（`dsh-agent/src/model-selection.ts:105-120`）返回 `recordedSelection() ?? 构造时的 options`，`recordedSelection()` 就是 `state.pending ?? state.lastUsed`；而 `select(selection)`（同文件 :112-115）在值相同时提前 return，否则 `session.append('model/selection', ...)`。也就是说 Agent 对象本身在 `select()` 之后立刻是新的，事件追加与投影折叠是紧随其后的副作用。**直接问 Agent 拿 `model.current()`，拿到的就是用户刚选的那个，不依赖任何事件时序。** 这就是写入方（`dsh-api-session-controller/src/commands.ts:166-195` 的 `selectModel` → `agent.model.select(selected)`）与读取方共用同一个对象的最短路径。
+- **修复**：`resolveSessionRoute` 改成三级读取，强到弱：①**活着的 Agent 的 `model.current()`**（`readLiveAgentRoute`，经 `ctx.reflect.get('agents')` → `agents.get(sessionId)` → 校验 `agent.session` 归属 → `agent.model.current()`）；②**`modelSelection` 投影**（`readSelectedRoute`，Agent 已释放时仍能答）；③**`requestHeader()`**（最后真正服务过请求的路由）。三级都空才抛 `no-route`。同时新增 `route(sessionId)` 远程方法（返回 `'<provider>/<model>'`，**不调用模型**），客户端在提取前问一次并显示在确认对话框里——用户能在点「确认写入」之前看见这次到底用哪个模型，这是唯一能在界面上验证「切换生效」的手段（打不开 devtools）。
+- **顺带**：`toRoute()` 统一三处校验并把 `reasoningEffort` 带进 `prepareCall` 的 config（之前丢掉了，用户显式选过的思考档位会被静默忽略）。
+- **验证**：`node --check` 通过；用假 ctx 跑 8 个分支——投影有 pending 时取新模型 ✓、**Agent 就绪时优先于投影** ✓、agents 服务缺失退投影 ✓、agents 读取抛错退投影 ✓、agent 属于别的 session 时跳过 ✓、`model.current` 抛错退投影 ✓、两者都没有退 header ✓、全无时抛 no-route ✓。另外解压当前会话的 `session.v4.jsonl.zstd`（342 事件）统计：`model/selection` **0 次**、`request/header` 1 次——直接证实了「切模型后不发言，会话里没有任何模型事件」，投影与 header 都无从得知。
+- **启示**：①**同一份状态有「权威源」和「副本」之分，读副本就要接受它的滞后**——用户说「我切了」的时候，唯一和下拉框同步的是那个 Agent 对象，任何经过日志/投影/事件的路都由时序决定，越绕越慢；②**能问当事人就别查档案**：写入方写的是内存对象，读取方却去翻事件日志，这种「写内存、读日志」的错配在事件溯源系统里是系统性风险，不只是这一处；③**给用户一个能看见的探针**：验证成本高的时候（要花钱调模型、要等一轮失败），一个只读的 `route()` 端点比任何文档解释都有效；④三级 fallback 的每一级都要能独立证明「它在什么条件下生效」，否则就是一堆互相掩盖的猜测。
+
+### B44 · 写入成功之后，星云与右侧栏集合列表都不刷新（2026-12-06 修复，build 20261206-68）
+- **现象**：在星云视图里点「提取会话」→「确认写入」，提示成功、Qdrant 里也确实多了点，但：①星云还是写入前那片天空，新星星不出现；②右侧栏的集合列表里，该集合的点数还是旧值。用户只能手动点「刷新」或重新加载星云。
+- **根因（两处，各自独立）**：
+  - **星云侧：没有任何人在写入后触发重载。** `writePoints` 成功后只做了三件事——推进提取位置、记录失败点、写结果 toast，**从没调用 `loadCollection`**。星云的数据只在用户主动改「本次加载数」或点工具栏时才会重新拉。
+  - **侧栏侧：不存在跨 UI 的「数据变了」通知，且列表页签默认不保活。** `sidebarRightTabs.register` 没传 `keepMounted`（官方默认 false，`dsh-client-ui-sidebar-right/src/client/tab-registry.ts:107-108`「Lazily keep a visited body mounted through hiding … default false」），切到别的右侧页签时 `CollectionList` 真的卸载，`reload` 回到 0；重挂时 `if (reload > 0) countCache.clear()` 不成立，缓存原封不动；而 `fetchCounts` 的 worker 里 `if (!countCache.has(key))` 命中缓存就直接跳过——**既不发请求也不回调**。于是点数永远是旧的，且没有任何东西会去纠正它。`STORE_KEY` 只表达「配置变了」，`nebulaNotify` 只在 `conversation.view` 的多个实例之间转发，两者都到不了侧栏。
+- **修复**：
+  - **新增事件 `DATA_EVENT = 'dsh-qdrant.data'`**（与 `STORE_KEY` 并列、语义刻意分开）+ `notifyDataChanged(detail)`（`detail = {kind, collections, baseUrl, delta}`——`collections` 是数组，B45 起由单数改复数，监听端只重拉这几列）。
+  - **核心不是事件，是模块级脏标记 `countDirty`**：事件只在有人挂载时有用，「此刻侧栏没挂载、下次打开要看到新点数」必须靠 `markCountsDirty(baseUrl, name)` 写进一个活得比任何组件都长的 `Set`；`fetchCounts` 的取数条件从 `!countCache.has(key)` 改成 `!countCache.has(key) || countDirty.has(key)`，settle 之后（成功或失败）清标记。**用脏标记而不是 `countCache.delete(key)`**：删 key 会让行立刻读到 `null` 并闪 `…`，保留旧值、成功后再覆盖才是真正的「安静更新」。
+  - **`CollectionList` 加一个 `[]` 依赖的监听 effect**（配 `configRef` / `itemsRef` / `aliveRef` 三个 ref，避免因 state 变化反复重订阅）：`baseUrl` 不匹配直接 return；`items === null`（首屏还没拿到列表）或 `kind !== 'points-written'` 时退回 `setReload`；否则只静默 `fetchCounts` 重拉点数，**不重置 `items`**——重置会让整块列表闪一次「加载中…」只为换一个数字。
+  - **星云侧 `reloadAfterWrite(collection)`**：读模块级真相而非闭包里的 `sel`/`limit`（写入可能在你切走页签后才完成，闭包已过期）——`nebulaCache.name` 必须是这一个集合（用户中途换了视图就不抢），`nebulaCache.data.truncated === false`（**这是「上次加载装下了整个集合」的精确证据**：scroll 循环只在撞上限时置 true，所以 false ⟺ `limit > N`；窗口本来就满了时新点落在窗口外，重载只是白跑一趟并把天空打乱），再取 `min(clampLoadPoints(nebulaPoints), clampQuota(nebulaMaxPoints))` 作为显式 `explicitLimit`（不传会用死实例闭包里的过期值）。
+  - **`loadCollection` 加第三参数 `opts.keepToast`**：它开头第一句就是 `clearExtractToast()`，不豁免的话写入结果（含永不自动消失的失败点列表）会被自己触发的重载抹掉。只跳过这一处清理，其它入口（切集合/切形状/搜索/点星）的清理语义不变。评估过「先重载再写回 result」——正确性依赖这条同步调用恰好排在最前，一旦以后在它之前插入 `await` 就会静默失效，否决。
+- **验证**：`node --check client.js && node --check index.js` 通过；`node test-galaxy-samplers.js` → ALL 9 KINDS OK。端到端待用户在界面验收（提取 → 星云应自出新星且 toast 仍在；切右侧栏 → 点数直接是新值且列表不闪）。
+- **启示**：①**「界面 A 的数据变了，界面 B 要跟着变」在跨 slot 的插件里没有自动机制**，必须显式建通道；②事件不是状态——**事件解决「此刻挂载着的人」，脏标记解决「此刻没挂载的人」**，只做前者就会在「关着侧栏时写入」这条路上留下永久陈旧值；③判「窗口有没有装满」要用**上游明确给出的证据**（`truncated`），不要用调用方以为的参数（`limit` 与实际集合大小的关系要经过一轮推理，还容易在闭包里读到过期值）；④自带副作用的动作（重载会清 toast）要给它一个**显式的例外开关**，而不是指望调用顺序。
+
+### B45 · B44 的写入后刷新在四个边角上会误伤（2026-12-06 修复，build 20261206-69）
+- **现象（审查前预测，未等线上复现即修）**：B44 把「写入后自动刷新」接通了，但四条路径各有破口：①写入期间用户点「加载」，写入完成会把他正在看的那次加载打断、星系重掷种子重新长一遍；②集合点数恰好等于「本次加载数」时永远不触发重载；③写入成功但自动刷新失败时，画布被清空、红字写「请检查连接配置」，看起来像写入失败；④并发两轮点数拉取时，先发的那轮可能把后发的脏标记清掉，点数永久陈旧；⑤侧栏把失败的点数记成 `undefined`，行上永远显示 `…` 且不再重试。
+- **根因（五个，独立）**：
+  - N1 **流式期间 `truncated` 只是占位值**：中途 commit 硬编码 `truncated: false`，只有收尾那次带真值。`reloadAfterWrite` 却把 `truncated === false` 当作「装下了整个集合」的证据 → 半成品云通过判定 → 重载打断用户正在进行的加载。`phase` 单独不够（每块都置回 `'ready'`），必须并判 `nebulaCache.streaming`。
+  - N2 **撞上限与「还有下一页」的判定顺序反了**：`if (points.length >= maxPoints) return {truncated: true}` 排在 `if (!result.next_page_offset) return {truncated: false}` 之前，于是「集合 N 条、limit 也是 N」被误判为截断。判据应是服务端游标，不是算术。
+  - N3 **写后刷新失败被当成「加载失败」**：`reloadAfterWrite` 是 fire-and-forget，失败走 `uError(wrapNetError(e))`，而 `setData(null)` 已经把星星清空、`nebulaCache.data` 却没清 → 「绿 toast 写入成功 + 红字连接错误 + 空画布」同屏，用户读成写入失败。
+  - D-a **脏标记没有代次**：两次 `fetchCounts` 并发时，A 的请求若在 `markCountsDirty` 之后才 settle，会先把旧值写进 `countCache`、再删掉 B 的标记，之后所有挂载都命中「有缓存且不脏」而跳过。
+  - D-c **失败与「还没拿到」共用 `undefined`**：失败值在缓存里、且不脏 → 取数条件永远跳过；行上 `count === undefined ? ''` 又让它空着，与「加载中」的 `…` 无法区分。
+- **修复**：
+  - `fetchScrollAll`：`if (points.length >= maxPoints) return { points, truncated: more };`（`more` 由游标显式判空得出，见 B46 第一条）
+  - `reloadAfterWrite(collection, writeBaseUrl)`：新增两道闸门——`if (nebulaCache.streaming || nebulaCache.phase !== 'ready') return;`（别打断进行中的加载）、`if (writeBaseUrl !== undefined && nebulaLoadBaseUrl !== writeBaseUrl) return;`（天空与写入不在同一连接时不对账）。新增模块级 `nebulaLoadBaseUrl`，在 `loadCollection` 起手和 `commit` 里都写成 `config.baseUrl`。**注意不能拿 `readConfig().baseUrl` 当参照**——配置改了之后它会跟着变，判定恒成立，等于没判。
+  - `loadCollection` 的 catch：`opts.keepToast` 且缓存里还有云时，把旧云推回挂载实例，错误文案换成 `refreshAfterWriteFailed`（「已写入成功，但星云刷新失败：{error}」）。
+  - `countDirty`：`Set` → `Map<key, revision>`，`markCountsDirty` 每次 `++countMarkSeq.n` 取新代次；worker 在发请求前记下 `mark`，settle 后只有 `countDirty.get(key) === mark` 才写缓存并清标记；另加一层写令牌 `countWriteToken`（每次发起取新令牌，只有仍是最新的那一轮才允许发布结果）——代次只能挡住「期间被重新标记」，挡不住「两轮都没看到标记、后发先至」，令牌补上这一格。
+  - 点数缓存：新增 `COUNT_FAILED = -1` 哨兵（与 `null`「还没有数字」、数字三种态分开），行上失败显示 `—` + `countUnavailable` 提示；失败值在 `COUNT_RETRY_MS = 30000` 后才允许重试（`countFailedAt`），并新增 `countInflight` 去重 —— **被标记的 key 用 `fresh` 强制发新请求**，不能搭上一轮可能早于写入的请求。
+  - 侧栏监听：事件里带上 `collections` 数组（B44 只带单个 `collection`），列表只重拉这次真正被写到的列；未知 kind 仍退回整表 reload，新 kind 必须在这里登记。
+- **验证**：`node --check client.js && node --check index.js` 通过；`node test-galaxy-samplers.js` → ALL 9 KINDS OK；`npm pack --dry-run` 复跑核对文件清单。端到端待用户在界面验收（写入后星云自出新星、右侧栏点数直接是新值、刷新失败时旧云仍在且文案说明写入已成功）。
+- **启示**：①**「上游给的证据」也会在中间态说谎**——`truncated` 在流式期间是占位值，读它之前先问「这个字段在任何时刻都成立吗」；②**并发标记要带代次**，`Set` 表达「脏过」，`Map<key, rev>` 才表达「这一次脏」；③**失败文案要匹配动作的所有权**：写入成功、刷新失败，错误就该说「写入成功但刷新失败」，把操作者的成功安在后来者头上会毁掉可信度；④**判据要选不会随手边改动而失效的那个**（`nebulaLoadBaseUrl` 而不是 `readConfig().baseUrl`）。
+
+### B46 · B45 落地后的第二轮审查：七处边角（2026-12-06 修复，build 20261206-70）
+- **现象（审查发现，部分可达性低但语义确定错误）**：①滚动游标为数字 `0` 时被当成「没有下一页」（`!!0 === false`），窗口恰在 id 0 收尾会提前结束，并让写后刷新把满窗口误当整集合；②点「刷新」时上一轮在飞的请求仍会写缓存，最多三行保留刷新前的点数，且服务刚恢复时那三行 30 秒内刷新无效；③某集合的点数在本次列表快照里不存在（别处新建后写入）时监听器静默 return，侧栏永远看不到这个集合；④写后刷新失败一次之后，该天空永久不再自动刷新；⑤`points_count` 为 `null`（Qdrant 合法态：集合未加载）被当成读取失败，行上显示 `—` 并提示重试；⑥「计算中」的 `await tick()` 之后没有再查一次取消，旧加载会把旧集合的名字/数据/连接盖回新加载；⑦恢复旧云时把连接标签写成当前闭包的值，而不是旧云自己的来源。
+- **根因**：都是「判据取错了层」——用真值判断代替存在性判断（游标）、用取消检查的位置代替取消语义（await 之后没复查）、用「已知集合」代替「这次写入涉及的集合」、用共享的 `uPhase('idle')` 代替分支各自的终态、用 `typeof === 'number'` 代替「数值可解析」、用当前配置代替云的来源。
+- **修复**：
+  - `fetchScrollAll`：`const cursor = result ? result.next_page_offset : null; const more = cursor !== null && cursor !== undefined;`，两处判定都用 `more`。
+  - `fetchCounts` 的 worker：`await fetchCount(...)` 之后先 `if (isCancelled()) return;`，再走令牌/代次闸门，`onProgress()` 不再单独判取消。
+  - `fetchCount`：`points_count` 归一为 `Number` 后 `Number.isFinite(n) && n >= 0` 才算成功（接受数字字符串，`null`/缺字段照旧记失败）。
+  - 侧栏监听：`touched.length === 0` 改为 `setReload((n) => n + 1); return;`——列表里没有这个集合时，只有整表重拉才能让它出现。
+  - `loadCollection` catch：恢复旧云的分支把 `uPhase('ready')` 放进去（恢复出来的是一朵完整可看的云），`uPhase('idle')` 只留给真正的失败分支——否则 `phase !== 'ready'` 闸门会把之后所有写后刷新永久拦掉；同时恢复 `nebulaLoadBaseUrl = prevCloudBaseUrl`（在起手处与 `prevCloud` 一起快照）。
+  - `uPhase('computing')` 后的 `await tick();` 之后补 `if (cancelled()) return;`。
+  - `reloadAfterWrite` 的闸门补上闭包连接：`if (writeBaseUrl !== undefined && (nebulaLoadBaseUrl !== writeBaseUrl || config.baseUrl !== writeBaseUrl)) return;`。
+  - `index.js` 的 `stripListMarker`：中文编号分隔符 `、．` 自己就带列表语义，无空格也要剥（`1、要点`）；ASCII 的 `.` 仍要求后跟空白，`1.5 倍` 保持原样。
+- **验证**：`node --check client.js && node --check index.js` 通过；`stripListMarker` 用 13 个样例跑表（`1、要点` / `1、 要点` / `1. 要点` / `1)要点` / `(2) 要点` / `① 要点` / `1.5 倍` / `- 要点` / `1 要点` / `12．全角点` / `1．要点` / `plain text` / 加粗）逐条核对通过。
+- **启示**：①**恢复不是回滚**——把旧状态推回屏幕之后，状态机也必须回到那个旧状态对应的相位，只恢复数据不恢复相位会让后续动作被自己的闸门挡住；②**取消检查要贴着每一个 await 放**，而不是只在循环顶部放一次；③**「不存在」比「失败」更该整表重拉**——重拉局部数据解决不了「列表里压根没有这一行」；④数字 `0` 是所有真值判断的陷阱。

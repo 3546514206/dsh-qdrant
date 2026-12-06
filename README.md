@@ -78,7 +78,7 @@ dsh plugin --profile web add @setsunayang/dsh-qdrant
 dsh-qdrant/
 ├── package.json        # bundle manifest（exports、dsh.bundle.patch、dsh.client）
 ├── cordis.patch.yml    # loader patch：仅一条 insert {id: qdrant, name: '@setsunayang/dsh-qdrant'}
-├── index.js            # Host 侧入口（本插件无 Host 逻辑）
+├── index.js            # Host 半：会话提炼远程服务（QdrantExtractService）
 ├── client.js           # 全部客户端 UI（含星云视图）
 ├── galaxy-samplers.js  # 星系形状 3D 采样器源文件（client.js 内联同一份代码）
 ├── test-galaxy-samplers.js  # 采样器自测：node test-galaxy-samplers.js

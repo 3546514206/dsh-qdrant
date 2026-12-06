@@ -6,7 +6,7 @@
 
 `dsh-qdrant` 是一个 **DSH bundle 插件**：在 DSH 里充当 Qdrant 向量数据库的可视化客户端，目标是替代 Qdrant 自带 web ui。
 
-当前进度（v0.4.8 开发中：会话提炼 openspec nebula-session-extract + 四轮 team 审查修复 + 提示浮层化，build 20261206-63 已提交 93a5a99、**未推送**，等用户 GUI 点按钮做端到端验收；命中并集填充 v0.4.7 已发；单选下拉 v0.4.5 已验证；v0.4.6 设置侧栏图标 + npm 包 + 市场收录已发）：
+当前进度（v0.4.8 开发中：会话提炼 openspec nebula-session-extract + 五轮 team 审查修复 + 提示浮层化 + **B42 两段修复（错误信封 details + 模型路由改读投影）+ B43 三级路由（Agent 实时选择优先，并加 `route()` 探针在对话框里显示所用模型）+ B44 写入后跨界面刷新（星云按窗口余量重载，右侧栏点数走脏标记）+ B45 五项边角修复（流式期间不打断、truncated 判游标、刷新失败恢复旧云、脏标记带代次、失败态独立）+ B46 第二轮七处边角（游标存在性判断、取消后不写缓存、未知集合整表重拉、恢复旧云回 ready、points_count 归一、tick 后复查取消、中文编号剥离）**，build 20261206-70 已落盘、**未提交未推送**，等用户 GUI 点按钮做端到端验收；命中并集填充 v0.4.7 已发；单选下拉 v0.4.5 已验证；v0.4.6 设置侧栏图标 + npm 包 + 市场收录已发）：
 
 - ✅ 右侧栏入口（Guide 卡片 + 独立 tab，芯片带品牌红图标）
 - ✅ 设置页：三张独立卡片——「Qdrant 设置」（Base URL + Token）、「Embedding 服务」（协议 + URL + 模型名 + Token）、「星云视图」（点数配额 + 星系自转速度），各自独立的保存 / 测试按钮，状态互不干扰
@@ -43,7 +43,7 @@
 dsh-qdrant/
 ├── package.json        # bundle manifest：exports、dsh.bundle.patch、dsh.client
 ├── cordis.patch.yml    # loader patch：仅一条 insert {id: qdrant, name: '@setsunayang/dsh-qdrant'}
-├── index.js            # Host 侧入口，空 apply()（本插件无 Host 逻辑）
+├── index.js            # Host 半：会话提炼远程服务 QdrantExtractService（见四之二）
 ├── client.js           # 全部客户端 UI（见下）
 ├── galaxy-samplers.js  # 星系形状 3D 采样器（ESM 源文件；client.js 内联了同一份代码）
 ├── test-galaxy-samplers.js  # 采样器自测脚本：node test-galaxy-samplers.js
@@ -87,7 +87,7 @@ dsh-qdrant/
   - `ollama-legacy`：`{embUrl}/api/embeddings`，body `{model, prompt:text}`，取 `embedding`
   **服务端 Qdrant OSS 不能加载本地 embedding 模型**（server-side dense 推理是 Cloud 专属；本地部署用的是独立 OpenAI 兼容推理服务，容器化 Infinity + onnx 引擎，bge-m3 / 1024 维，凭据同样只存 localStorage）。协议选项只在设置页点「保存」后落盘；「测试」按钮用界面当前值。
 - payload 过滤：`parseFilter(text)`（`字段=值 && …`，true/false → boolean、纯数字 → number，其余 string），非法格式抛中文错误直接显示。
-- 集合点数：`fetchCounts` 用 3 并发 worker 池批量拉详情，结果缓存在模块级 `countCache`（key `baseUrl|name`），`CollectionList` 刷新时 `countCache.clear()`；新增列表类 UI 沿用这套缓存，不要每行各发一个请求。
+- 集合点数：`fetchCounts` 用 3 并发 worker 池批量拉详情，结果缓存在模块级 `countCache`（key `baseUrl|name`），`CollectionList` 刷新时 `countCache.clear()`；新增列表类 UI 沿用这套缓存，不要每行各发一个请求。**取数条件是「没缓存 or 有脏标记 or 上次失败且已过重试窗口」（B44/B45）**：`countDirty` 是与 `countCache` 并列的模块级 `Map<key, 代次>`（B45 从 `Set` 改成带代次的 `Map`——两轮拉取并发时，后发的那轮才允许写缓存），由写入方 `markCountsDirty(baseUrl, name)` 取新代次、`fetchCounts` 只在「自己看到的代次仍是当前代次 且 自己的写令牌仍是最新」时才写缓存并清标记。点数有三种态：`null`（还没有数字，行上 `…`）、`COUNT_FAILED = -1`（读失败，行上 `—`，30 秒内不重试）、数字。**`points_count` 按 Qdrant schema 是 `integer | null`，`null` 是合法回答而不是失败，必须归一到 `Number` 再判 `Number.isFinite(n) && n >= 0`（B46）；把它记成失败会显示「读取失败」，误导用户去点刷新。**它存在的唯一理由是**跨界面通知**——侧栏页签默认不保活（`keepMounted` 未开），点「提取会话」写入新点时列表可能根本没挂载，事件送不到，只能靠这个活得比组件长的标记在下次挂载时把点数拉新。**别用 `countCache.delete(key)` 代替脏标记**：删 key 会让行立刻读到 `null` 闪 `…`，保留旧值、成功后再覆盖才是安静更新。跨界面事件是 `DATA_EVENT = 'dsh-qdrant.data'`（`notifyDataChanged({kind, collections, baseUrl, delta})`——`collections` 是这次写入涉及的集合名数组，列表只重拉这几列，别再退回单数 `collection`），**与 `STORE_KEY` 语义严格分开**——后者是「配置变了，各界面重读 localStorage」。目前只有两条写入路径派发（`confirmExtract` / `retryExtract`）；建/删集合走的是列表自己的本地 `setReload`，**将来新增任何跨界面写入（别的 slot 里 upsert、后台任务等）都必须成对调用 `markCountsDirty` + `notifyDataChanged`**，否则侧栏点数会永久陈旧。
 - 样式全部 inline + DSH 主题 token（`--dsw-alias-label-primary/secondary/tertiary`、`--dsw-alias-bg-layer-1`、`--dsw-alias-border-l3`、`--dsw-alias-interactive-bg-hover`、`--dsw-radius-xl`），新增 UI 必须继续用 token，不写死颜色（品牌红图标与语义色例外：成功绿 #2e8b46、错误红 #d0453c）。
 - 星云渲染管线（改引擎 / 聚类前必读）：
   - **采样**：每次加载重掷种子 `mulberry32((Date.now() ^ hashStr(names.join('|') + limit)) >>> 0)`，逐块 `sampler(shape.params, m, galaxyRand)` 追加进 `gRaw`（Float32Array(limit*3)）。注意「坐标尺度约 [-1,1]」的注释对 **spiral-sa 不成立**（bulge=0.9 的核球高斯 3σ 尾巴实测可到模长 3.6）。
@@ -104,10 +104,15 @@ dsh-qdrant/
 - **必须写 `static inject = ['llm', 'sessions']`**（B39 实证）：cordis 的 reflect get-trap **只对 inject 里声明过的名字返回服务**，否则抛 `cannot get property "llm" without inject`——真运行时对照实验验证过（无 inject 的 fiber 读 `ctx.llm`/`ctx.sessions` 全抛错，有 inject 则正常）。声明还让 fiber 等 LLM 运行时（`ctx.llm`，dsh-llm/src/index.ts:378）与会话存储（`ctx.sessions`，dsh-session/src/index.ts:1172）就位；反过来，缺任一注入服务则整个 host 半 fiber 不 ACTIVE。
 - **远程方法的注册三件套**：原型上的 marker（`@deepseek-ai/dsh-typert-protocol/remote-methods` = 冻结的 `{version:1, methods:[{method, invocation:{kind:'direct'}}]}`）+ 实例上的 `this.typertRemote`（冻结的 `{service, serviceKey, namespace}`）+ `ctx.reflect.provide('qdrantExtract', this)`。网关靠这三样做 source 模式发现（dsh-api-gateway/src/index.ts:891-917）。**`provide` 必须放在构造函数最后**：网关只认 `typertRemote.namespace` 是字符串的服务，先 provide 再绑 typertRemote 会留下一个「已注册但不可发现」的半成品，客户端只看到笼统的 `invocation-unavailable`。
 - **客户端不能用 `ctx.remote.qdrantExtract`**：那是**构建期生成**的产物（官方插件 `import type {} from '<pkg>/remote'`），运行期安装的第三方插件拿不到；dsh-api-remotes 只硬编码 32 个官方命名空间（dsh-api-remotes/src/client/index.ts:199-208）。本插件走 **connection RPC**：`ctx.connection.rpc.call('/api', 'qdrantExtract/<method>', { args })`——channel '/api' + endpoint '<namespace>/<method>' + 具名 args 对象，照抄 dsh-api-gateway/src/client/index.ts:452-458。因此 **client.js 的 inject 数组必须有 `'connection'`，package.json 的 `dsh.client.inject` 必须有 `@deepseek-ai/dsh-client-connection`**（官方先例：dsh-client-ui-settings-general）。客户端要同时认两种「Host 半不可用」：抛出的 `HTTP 404`，以及 HTTP 200 里 `{ok:false}` 信封中的 `not found / unknown endpoint / no active Remote method / invocation-unavailable / 服务装配失败`——两者都转 `EXTRACT_NO_REMOTE` 走手动兜底面板。
-- **模型路由跟随当前会话**：`ctx.sessions.get(sessionId)`（dsh-session/src/index.ts:1455）→ `session.requestHeader()`（同文件:1007）→ `header.config.provider/model`（types.ts:246-248、262、264）。取不到就报错，**绝不退回默认模型**。
+- **模型路由跟随当前会话的「当前选中」**（B42/B43，2026-12-06）：**三级读取，强到弱**——
+  1. **活着的 Agent 的 `model.current()`**（首选）：`ctx.reflect.get('agents')`（免 inject 读法）→ `agents.get(sessionId)`（`dsh-agent/src/index.ts:580-582`）→ 校验 `agent.session` 归属 → `agent.model.current()`（`dsh-agent/src/model-selection.ts:105-120`，返回 `pending ?? lastUsed`）。**这是下拉框写、agent loop 读的同一个对象**（写入点 `dsh-api-session-controller/src/commands.ts:166-195` 的 `selectModel` → `agent.model.select(selected)`），切换的那一刻就是新值，不依赖任何事件时序。
+  2. **`modelSelection` 会话投影**：`ctx.reflect.get('sessionProjections')` → `snapshot(session, ['modelSelection'])` → `values.modelSelection` → `next ?? lastUsed`。Agent 被释放（切走会话）后仍能答，但**滞后于界面**——它读的是已记录的事件，不是内存里的选择。
+  3. **`session.requestHeader()`**：最后真正服务过请求的路由，作为兜底。
+  三级都空才报 `no-route`。**绝不退回默认模型。** 为什么都用 `reflect.get` 而不是加 `static inject`：每个 inject 项都是整个 host 半的激活闸门，为可选增强把功能变成「宿主必须带这个 service 才能启动」不划算。
+- **`route(sessionId)` 是给人看的探针**：返回 `'<provider>/<model>'`，**不调用模型**。客户端在提取前问一次并显示在确认对话框（`extractDialogModel` 文案）。它存在的唯一理由是用户能亲手确认「切换生效了」——打不开 devtools，不能靠日志。改模型路由逻辑时**保留这个端点**并保证它和 `summarize` 走同一个 `resolveSessionRoute`，否则探针会说谎。
 - **方法签名与网关校验逐字对齐**：网关用 `methodParameterNames`（dsh-api-gateway/src/index.ts:1586-1620）从 Host 方法的 JS 源码解析参数名，所以 Host 方法的参数名必须与客户端 args 的键一致（`summarize(sessionId, text, signal)` / `mergePoints(sessionId, candidates, signal)`）。**`signal` 必须且只能放在最后一个参数**（同文件:926-938）：网关仅在参数列表以此结尾时注入取消信号，放中间会被判 `gateway/signature-invalid`；它不算业务参数，线上 payload 仍是 `{sessionId, text}`。
 - **超时与取消**：不要用 `AbortSignal.timeout`（不能合并调用方 signal，且 DOMException 不带 code）。用自写的 `deadline(timeoutMs, code)`（对齐 dsh-timeout/src/index.ts:99-121）：AbortController + 带 code 的 Error + `dispose()` 清 timer，在 `finally` 里释放；调用方的 signal 用 `AbortSignal.any([callerSignal, dl.signal])` 合并，用户关面板能立刻中止模型调用。
-- **错误要能被网关带出去**：`error.code` 只有在该错误被认定为 DSH RemoteError 时才透传（dsh-api-gateway/src/index.ts:1516-1529 + dsh-typert-protocol/src/remote-error.ts:40-48，要求 `isDSHRemoteError === true` 且 code 是字符串），否则客户端只收到固定的 `gateway/internal`。所以模型失败统一走 `remoteError(message, 'qdrant-extract/model-failed')`。
+- **错误要能被网关带出去**：`error.code` 只有在该错误被认定为 DSH RemoteError 时才透传（dsh-api-gateway/src/index.ts:1516-1529 + dsh-typert-protocol/src/remote-error.ts:40-48，要求 `isDSHRemoteError === true` 且 code 是字符串），否则客户端只收到固定的 `gateway/internal`。**这条规则覆盖每一个错误出口，一个都不能漏**（B41：曾经 11 个出口只有 1 个走包装，用户永远只看到 `gateway/internal`）。现行 code 表：`qdrant-extract/bad-argument` / `no-route` / `call-timeout` / `cancelled` / `unavailable` / `model-failed` / `empty-output` / `too-long`。`generatePoints` 的 catch 按四步判定：已是 RemoteError 原样抛 → 自己的 deadline → 调用方取消 → 兜底 `model-failed`。客户端 `unwrapRemote` 只把 `unavailable` 降级成手动面板，其余 `qdrant-extract/*` 直接显示 Host 给的中文 message，不再靠英文文本正则匹配。
 - **输入上限按 UTF-8 字节算**（`Buffer.byteLength`，对齐 dsh-session-title-llm/src/index.ts:247-250）：`MAX_INPUT_BYTES = 200000`。客户端按 48000 **字符**切段，中文一段约 144 KB，仍在上限内；但单条消息不切分，客户端会先做字节预检再发起调用，避免用户白等一轮才被拒。
 - **不传自定义 `purpose`**：官方 purpose 表只声明 `'session-title'`（dsh-llm/src/types.ts:554-558），未声明的字符串会被适配器当传输元数据转发给厂商（dsh-llm-deepseek/src/adapter.ts:124-125）。
 - **改了 index.js 若 UI 无变化**：Host 半是 ESM 模块，`set_plugin false→true` 反复开关可能复用旧模块实例；先重启 DSH 应用再排查。
@@ -156,7 +161,8 @@ export ELECTRON_RUN_AS_NODE=1
 - 星系自转是**差速**的（核快缘慢，`SPIN_PERIOD=240` 秒/圈、`SPIN_DIFF=0.05`）：长时间挂着不动（>1 小时）旋臂会缓慢收紧；相位用增量累加 + dt 钳制，切后台标签页回来不会瞬移。
 - 自转速度设 0 只停旋转，星星的闪烁动画仍在跑（重绘循环常驻），文案已按此措辞。
 - 星云默认俯视角较低（`pitch=-0.25`），低角度下自转看起来偏"横向摆动"；把视角往上拖一点更明显。
-- **会话提炼的增量位置以「带文本的消息条数」为单位**（localStorage `dsh-qdrant.extractPos`，sessionId → 条数）：原地编辑一条已提取过的消息不会被重新提炼——位置只往前走，回去改旧消息不会被看到的。要重提就手工清掉该 sessionId 的位置记录再看全量。
+- **会话提炼的增量位置以「带文本的消息条数」为单位**（localStorage `dsh-qdrant.extractPos`，sessionId → `{count, head}`，B40 起；旧版是裸数字，读的时候按「只有 count 有效」兼容）：`head` 是第 `count-1` 条消息的指纹（`role|text` 折叠空白取前 80 字），读回时先验指纹——会话中间删/插消息会让 count 失效，指纹对不上就回退全量重提炼（点 id 幂等，重提炼不会产生重复数据）。原地编辑**已提取过**的消息本身仍然不会被重新提炼，要重提就清掉该 sessionId 的记录。
 - **幂等写入的前提是「要点逐字相同」**：点 id = UUIDv5(`session-extract:<content>`)，模型两次给出措辞不同的同一件事会写成两个点。这不是 bug，是模型侧去重能力的问题；要硬去重得在客户端做语义聚类，目前没做。
 - **跨标签页/多窗口并发无同步**：增量位置存在 localStorage，没有版本号也没有锁。两个 DSH 窗口同时提炼同一会话会各自读到旧位置、重复写入（幂等能挡住逐字相同的点，挡不住措辞差异）。
+- 会话提炼的**失败点列表按 sessionId 存**（模块级 `extractFailedBySession`，LRU 上限 20 个会话）：切页签、逛别的会话都不会丢，回到该会话挂载时自动取回。它只在内存里，刷新页面就没了——此时反复点「提取会话」会答「没有新消息」，因为位置已经推进；要重来就清掉该 sessionId 的位置记录。
 - 会话提炼**只在本机装了 Host 半（index.js）时可用**：Host 半缺失或装配失败会退回手动面板（把会话文本+提示词拼好交给助手）。`npm` 装的包与本地 link 都含 index.js，所以一般不会遇到；只有手工裁过包的情况才需要这条。
