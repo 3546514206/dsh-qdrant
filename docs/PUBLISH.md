@@ -6,6 +6,42 @@
 
 ---
 
+## 速查：一次完整发布的全部命令
+
+按顺序执行，每一行都不能省。细节和为什么见后面各节。
+
+```bash
+# ── 认证：先登录，再探活 ──────────────────────────────
+npm login  --registry=https://registry.npmjs.org      # 打开打印出的地址授权，看到 Logged in as <username>
+npm whoami --registry=https://registry.npmjs.org      # 返回用户名才算数；E401 = 回上一行重登
+
+# ── 发布前核对 ───────────────────────────────────────
+grep '"version"' package.json                          # 版本号要比 npm 上的新
+npm view @setsunayang/dsh-qdrant version --registry=https://registry.npmjs.org
+node --check client.js && node --check index.js
+node test-galaxy-samplers.js
+npm pack --dry-run                                     # 应为 15 个文件
+git status --short                                     # 应干净
+
+# ── 发布 ─────────────────────────────────────────────
+npm publish --registry=https://registry.npmjs.org
+npm view @setsunayang/dsh-qdrant dist-tags --registry=https://registry.npmjs.org   # 已是新版本
+
+# ── 对齐 Git ─────────────────────────────────────────
+git tag v<version> && git push origin v<version> && git push origin main
+```
+
+> **本机额外**：`~/.npmrc` 里 `cache=` 指向的目录在当前环境不可写，npm 会因为日志写不进去而把真实报错吞掉。在这台机器上跑上面任何一条，都补 `--cache /tmp/npmcache-dshq`。换机器则不需要。
+
+关键点只有三条：
+
+1. **每条命令都带 `--registry=https://registry.npmjs.org`**——本机默认源是淘宝镜像（只读，不能发包），而凭证按源 URI 分开存，带错了连登录状态都查不到。见第零节。
+2. **登录是第一步，不是出事了才做的事**。`.npmrc` 里有 `_authToken` 不代表它还有效。见第二节。
+3. **发出去就锁死了**，内容有任何改动都只能升版本号重发。
+
+---
+
+
 ## 零、发布目标源：每条 npm 命令都要带 `--registry`
 
 **本机的 npm 默认源指向淘宝镜像，不是官方源。**
