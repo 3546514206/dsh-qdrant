@@ -15,6 +15,10 @@ npm config get registry
 # https://registry.npm.taobao.org
 ```
 
+> **本机还要额外带 `--cache /tmp/npmcache-dshq`。** `~/.npmrc` 里 `cache=/Users/setsunayang/Documents/NPM`，而沙箱里这个目录（以及 `~/.npmrc` 本身）都写不了，npm 会因为「日志写不进去」把真正的错误吞掉，只留一句 `Log files were not written`。凡是在这个环境里跑 npm 命令，都补上 `--cache /tmp/npmcache-dshq`。
+>
+> 只在当前机器有必要，换一台机器或出了沙箱就不用带。
+
 淘宝镜像是只读的同步源，不能发包。裸跑 `npm publish` 会把包往镜像上推，必失败。实测（dry-run，不产生任何写入）：
 
 ```
@@ -129,17 +133,49 @@ npm pack --dry-run
 
 ---
 
-## 二、认证
+## 二、认证（跳过这一步，后面必然失败）
 
-### 先探活
+### 1. 登录
+
+```bash
+npm login --registry=https://registry.npmjs.org
+```
+
+npm 11 的交互式登录不在终端里要用户名密码了，它打印一个一次性地址，让你在浏览器里完成：
+
+```
+npm notice Log in on https://registry.npmjs.org/
+Login at:
+https://www.npmjs.com/login?next=/login/cli/<一次性 id>
+```
+
+打开这个地址 → 登录 npm 账号（开了两步验证就要 passkey 或一次性码）→ 点授权。终端里随后出现 `Logged in as <username>`，token 已经写进 `~/.npmrc`。
+
+**必须带 `--registry`**：凭证是按源 URI 分开存的（`publish.js:143` `getCredentialsByURI(registry)`），裸跑会登到淘宝镜像，token 挂在镜像名下，官方源照样不认。
+
+> 命令会一直阻塞等你授权。Ctrl+C 可以取消，下次 `npm login` 会生成新的一次性地址。
+> CI / 无人值守场景不要用交互式登录，改用 Automation Token：npm 网页 → Access Tokens → Generate New Token（选 Automation，绕过 2FA），然后
+> `npm config set //registry.npmjs.org/:_authToken=<token> --location=user`。
+
+### 2. 探活
 
 ```bash
 npm whoami --registry=https://registry.npmjs.org
 ```
 
-返回用户名 = 凭证有效，可以跳到第三节。返回 `E401` / `ENEEDAUTH` = 需要重新登录。
+返回用户名 = 凭证有效，可以跳到第三节。返回 `E401 Unauthorized` 或 `ENEEDAUTH` = 没有可用凭证，回第 1 步登录。
 
-> 裸跑 `npm whoami` 在本机会报 `ENEEDAUTH`，但那不是凭证失效，是走去了镜像（见第零节）。
+**“`.npmrc` 里有 `_authToken`”不等于“凭证有效”。** token 会过期、会被撤销（改密码、网页上手动 revoke、安全事件强制失效）。今天的实测就是这种：
+
+```
+$ npm whoami --registry=https://registry.npmjs.org
+npm error code E401
+npm error 401 Unauthorized - GET https://registry.npmjs.org/-/whoami
+```
+
+`~/.npmrc` 里那行 `//registry.npmjs.org/:_authToken=…` 还在，但它已经不被官方源接受了。看到 401 不要去改配置，直接重新登录。
+
+> 裸跑 `npm whoami` 在本机会报 `ENEEDAUTH`，那多半是走去了镜像（见第零节），与凭证是否有效无关。
 
 ### `E404` 不等于没权限
 
@@ -157,17 +193,7 @@ npm error 404 Not Found - PUT https://registry.npmjs.org/@setsunayang%2fdsh-qdra
 ### 登录后仍可能要二次认证（2026-12-04 实证）
 
 `npm login` 显示 "Logged in" 之后，`npm publish` 仍可能中途再弹一次
-`Authenticate your account at: https://www.npmjs.com/auth/cli/…`（npm 正在收紧可绕过 2FA 的 token）。按回车在浏览器里完成这次认证，publish 才会真正走完，最后看到 `+ @setsunayang/dsh-qdrant@0.4.7` 才算成功。不要在 "Logged in" 后就以为万事大吉。
-
-### 重新登录
-
-```bash
-npm login --registry=https://registry.npmjs.org
-```
-
-会打开浏览器做授权，本机没有图形界面时会有提示让你用 URL 的方式。**必须带 `--registry`**，否则登到镜像上去，token 挂在错的源名下，后面发布照样失败。
-
-> 账号若开启了两步验证，交互式登录会要求 passkey 或一次性码；无人值守的 CI 场景应改用 Automation Token（绕过 2FA），不要在生产脚本里放交互式登录。
+`Authenticate your account at: https://www.npmjs.com/auth/cli/…`（npm 正在收紧可绕过 2FA 的 token）。按提示在浏览器里完成这次认证，publish 才会真正走完，最后看到 `+ @setsunayang/dsh-qdrant@<version>` 才算成功。不要在 "Logged in" 后就以为万事大吉。
 
 ---
 
@@ -192,7 +218,7 @@ npm publish --dry-run --registry=https://registry.npmjs.org | grep "Publishing t
 npm view @setsunayang/dsh-qdrant dist-tags --registry=https://registry.npmjs.org
 ```
 
-期望看到 `{ latest: '0.4.5' }`。
+期望看到 `{ latest: '0.4.8' }`。
 
 官方源自身有一两分钟的复制延迟，刚 publish 完可能还是旧版本，等一会儿再查。**别用裸 `npm view` 去判断**——镜像还要再同步一轮，它显示旧版本不代表你没发上去。版本列表：
 
@@ -205,8 +231,8 @@ npm view @setsunayang/dsh-qdrant versions --registry=https://registry.npmjs.org
 npm 上有了，Git 仓库也要对上，否则从 commit 历史里看不出哪个 commit 对应哪个发布版本：
 
 ```bash
-git tag v0.4.5
-git push origin v0.4.5
+git tag v0.4.8
+git push origin v0.4.8
 git push origin main
 ```
 
@@ -243,6 +269,9 @@ npm 发布不等于市场可见。市场索引（[awesome-dsh-plugin](https://gi
 | 发布成功但用户装到旧内容 | 注册表复制延迟 | 等几分钟，`npm view --registry=…` 复查；必要时让用户清 npm 缓存 |
 | 裸 `npm view` 显示的版本比刚发的旧 | 镜像同步比官方源慢一轮 | 以 `--registry=https://registry.npmjs.org` 的结果为准 |
 | `npm pack` 报 `EPERM` / 缓存目录 root 所有 | 本机 npm cache 权限被污染 | `npm pack --dry-run --cache /tmp/npmcache-dshq` 绕过，或按提示 `chown` 修复 |
+| 任何 npm 命令报 `Log files were not written due to an error writing to the directory`，真正的错误被吞掉 | `~/.npmrc` 里 `cache=` 指向的目录在当前环境不可写 | 该命令补 `--cache /tmp/npmcache-dshq`，再跑一次才能看到真实报错 |
+| `npm whoami` 报 `E401`，但 `.npmrc` 里明明有 `_authToken` | token 过期 / 被撤销，文件里有不等于官方源认 | `npm login --registry=https://registry.npmjs.org` 重新登录 |
+| `npm login` 只打印一个 `Login at: https://www.npmjs.com/login?next=/login/cli/…` 就不动了 | npm 11 的登录已改成浏览器授权，终端不再收密码 | 打开那个地址授权，终端随后输出 `Logged in as <username>`；命令会一直阻塞等你，Ctrl+C 可取消 |
 | 装了插件但 UI 全空白 | 三处名字不一致（见第一节） | 逐处比对包名 |
 
 ---
@@ -258,7 +287,9 @@ npm 发布不等于市场可见。市场索引（[awesome-dsh-plugin](https://gi
 [ ] node test-galaxy-samplers.js 通过
 [ ] npm pack --dry-run 文件数正确、无遗漏
 [ ] 工作区干净（git status 无意外修改）
-[ ] npm whoami --registry=https://registry.npmjs.org 返回用户名
+[ ] 本机跑 npm 命令都带 --cache /tmp/npmcache-dshq（否则报错被日志问题掩盖）
+[ ] npm login --registry=https://registry.npmjs.org 已完成，终端出现 Logged in as <username>
+[ ] npm whoami --registry=https://registry.npmjs.org 返回用户名（不是 E401）
 [ ] npm publish --dry-run 的 "Publishing to" 是 registry.npmjs.org
 [ ] npm publish --registry=https://registry.npmjs.org 成功
 [ ] npm view dist-tags --registry=https://registry.npmjs.org 已是新版本
