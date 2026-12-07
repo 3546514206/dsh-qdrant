@@ -37,7 +37,7 @@
 
 ## 安装
 
-已发布 npm：[`@setsunayang/dsh-qdrant`](https://www.npmjs.com/package/@setsunayang/dsh-qdrant)。在 DSH 插件市场索引（[awesome-dsh-plugin](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin)）中可发现本插件，或直接一条命令安装：
+已发布 npm：[`@setsunayang/dsh-qdrant`](https://www.npmjs.com/package/@setsunayang/dsh-qdrant)。市场索引 [awesome-dsh-plugin](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin) 与 [DSH Plugin Market](https://www.dsh-plugin.shop/) 都在收录本插件，或直接一条命令安装：
 
 ```bash
 dsh plugin --profile web add @setsunayang/dsh-qdrant

@@ -308,17 +308,59 @@ tag 名带 `v` 前缀，版本号部分与 `package.json` 严格一致。
 
 ## 四、插件市场
 
-npm 发布不等于市场可见。市场索引（[awesome-dsh-plugin](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin)）收录的是 `data/plugins/*.yml` 里的条目，与 npm 是两条线。
+npm 发布不等于市场可见。市面上有三条独立的市场线，各自有各的收录入口，**发一次包不等于三处都能搜到**：
 
-- **本插件已收录**：`data/plugins/3546514206__dsh-qdrant.yml`，分类 `memory`（PR #19795 已合并）。
+| 市场 | 数据源 | 收录方式 | 本插件状态 |
+| --- | --- | --- | --- |
+| **DSH Plugin Market**（[dsh-plugin.shop](https://www.dsh-plugin.shop/)，也是 DSH 内置插件市场插件 `@ace-zone/dsh-market` 读的同一份数据） | 上游仓库 [losebird/dsh-plugin-market](https://github.com/losebird/dsh-plugin-market) 的 `registry/curated/*.json` → `registry/all.json` | 往 `registry/curated/<id>.json` 提 PR | PR **#119 已开**，等维护者批准 workflow 并合并 |
+| **awesome-dsh-plugin** | [awesome-dsh-plugin/awesome-dsh-plugin](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin) 的 `data/plugins/*.yml` | 提 PR 加 yml | **已收录**（`data/plugins/3546514206__dsh-qdrant.yml`，分类 memory，PR #19795 已合并） |
+| **dshmarket.dev** | npm 包 `dsh-plugin-catalog` 的 `plugins.json`（由 awesome 那条线每日构建） | 自动收录 | **已在列表里**，但只有 10 个插件开详情页，我们不在其中 |
+
+### 4.1 DSH Plugin Market（curated 提 PR）
+
+这是 DSH 用户真正会打开的那个市场，**唯一收录入口是提 PR**：
+
+1. 在自己 fork 里新建 `registry/curated/<id>.json`（id 用小写短横线，如 `dsh-qdrant`）。
+2. 字段（`scripts/validate.mjs` 会逐条校验，写错 CI 直接红）：
+   - 必填：`id`（`^[a-z0-9][a-z0-9._-]*$`）、`name`、`type`（`bundle` / `pack`）、`repo`（`owner/name`）、`spec`、`description`、`license`（SPDX）、`author.name`
+   - 选填：`longDescription`、`tags`（≤ 8 个；别塞 `dsh` / `deepseek` / `claude-code` 这类生态噪声词，会被过滤）、`category`（白名单：`ui` `session` `agent` `tools` `dev` `comm` `auth` `skills` `market` `fun` `other`）、`author.url`（必须 https 开头）、`version`
+   - **`bundle` 的 `spec` 必须是已发布的 npm 包名，或 Release 资产 `https://…tgz`**——`github:` / `git+` 形式只能展示、不能一键安装（上游 README 明确写了）。
+3. **必须先发一个 GitHub Release**（tag 即版本号）。上游把「有 Release」当成上架前提，只打 tag 不发 Release 会被退回。
+4. 提 PR 到上游 `registry/curated/`。**fork 的 PR 需要维护者手动批准 GitHub Actions workflow 才会跑校验**，状态栏会显示「1 workflow awaiting approval」，这是正常状态，不是坏了。
+5. 合并后 `merge-curated` workflow 会在**数秒内**把条目 overlay 进 `registry/all.json`，站点和 DSH 内置市场同时可见。
+
+合并前自检（不必等 CI）：
+
+```bash
+git clone https://github.com/losebird/dsh-plugin-market.git /tmp/market
+cp registry/curated/dsh-qdrant.json /tmp/market/registry/curated/
+cd /tmp/market && node scripts/validate.mjs .      # 期望：校验通过: N 个 curated 条目
+node scripts/merge-curated.mjs                     # 期望：curated=N+1 merged=...，条目进了 all.json
+```
+
+### 4.2 awesome-dsh-plugin
+
+- 收录文件：`data/plugins/3546514206__dsh-qdrant.yml`，分类 `memory`。
 - **发新版后是否需要重提**：取决于 yml 里有没有钉版本号。**发版前先看一眼上游那个文件**：
   ```bash
   curl -s https://raw.githubusercontent.com/awesome-dsh-plugin/awesome-dsh-plugin/main/data/plugins/3546514206__dsh-qdrant.yml
   ```
   - yml 里只有 `spec`（包名）、没有具体版本号 → 用户装的是 npm 上的最新版，**发新版不必重提 PR**
   - yml 里写了 `version: 0.4.4` 之类的具体版本 → 需要提 PR 改版本号，否则用户从市场装到的还是旧版
-- **首次上架**：到市场页面用「上传插件」表单生成 JSON，或直接照现有 yml 的格式手写 PR。
 - **市场的 README / 官网列表**：由上游的同步流程生成，比 yml 合并慢一个周期，合并后没立刻出现在列表里属正常。
+
+### 4.3 怎么确认「市场到底有没有我」
+
+```bash
+# curated 条目合进上游没有（404 = 还没合并）
+curl -s -o /dev/null -w "%{http_code}\n" \
+  https://raw.githubusercontent.com/losebird/dsh-plugin-market/main/registry/curated/dsh-qdrant.json
+
+# 站点总表里有没有我（合并后应能命中）
+curl -s https://www.dsh-plugin.shop/registry/all.json | grep -c dsh-qdrant
+```
+
+**注意 GitHub API 会限流**：无 token 调 `api.github.com` 容易撞 `API rate limit exceeded`，这时用 `raw.githubusercontent.com` 或网页看，别把限流当成「条目不存在」。
 
 ---
 
@@ -341,6 +383,9 @@ npm 发布不等于市场可见。市场索引（[awesome-dsh-plugin](https://gi
 | `npm whoami` 报 `E401`，但 `.npmrc` 里明明有 `_authToken` | token 过期 / 被撤销，文件里有不等于官方源认 | `npm login --registry=https://registry.npmjs.org` 重新登录 |
 | `npm login` 只打印一个 `Login at: https://www.npmjs.com/login?next=/login/cli/…` 就不动了 | npm 11 的登录已改成浏览器授权，终端不再收密码 | 打开那个地址授权，终端随后输出 `Logged in as <username>`；命令会一直阻塞等你，Ctrl+C 可取消 |
 | 装了插件但 UI 全空白 | 三处名字不一致（见第一节） | 逐处比对包名 |
+| 市场里搜不到自己的插件 | 三条市场线各自独立：dsh-plugin.shop 只认上游 `registry/curated/*.json`；awesome-dsh-plugin 认 `data/plugins/*.yml`；dshmarket.dev 认 npm catalog | 按第 4.3 节逐条 curl 自查，先确认是哪一条线 |
+| `curl api.github.com` 返回 `API rate limit exceeded` | 未认证的 GitHub API 配额用完了 | 改用 `raw.githubusercontent.com` 或网页查看；本地有 token 时带上 `Authorization` |
+| curated PR 一直显示「1 workflow awaiting approval」 | fork 的 PR 必须由维护者手动批准 Actions | 正常状态，在 PR 里留言提醒维护者批准；本地可用 `node scripts/validate.mjs` 预检字段 |
 
 ---
 
@@ -362,6 +407,8 @@ npm 发布不等于市场可见。市场索引（[awesome-dsh-plugin](https://gi
 [ ] npm publish --registry=https://registry.npmjs.org 成功
 [ ] npm view dist-tags --registry=https://registry.npmjs.org 已是新版本
 [ ] git tag + push 完成
+[ ] GitHub Release 已发布（tag = 版本号；market curated 收录把它当硬前提）
+[ ] 市场条目里的版本号同步到本次版本（curated json / awesome yml，看有没有钉版本号）
 ```
 
 > 最后一条纪律：**发布时点的工作区必须就是终态的**。曾经在「包名已改、patch 和 loader 还没改」的半成品状态下打过一次包，0.4.1 就这么废了，只能升 0.4.2 重发（BUGLIST B30/B31）。
