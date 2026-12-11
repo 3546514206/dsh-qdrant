@@ -46,7 +46,7 @@
  * dsh-session-title-llm/src/index.ts:184-195).
  *
  * Evidence: BUGLIST.md entry B39 (inject visibility, proved on the real cordis
- * runtime) and AGENTS.md section "四之二" (the host-half contract). `.tmp/` is
+ * runtime) and AGENTS.md section "五之二" (the host-half contract). `.tmp/` is
  * gitignored scratch space and is not part of the deliverable.
  */
 
@@ -655,7 +655,7 @@ export default class QdrantExtractService {
       // the panel, a provider 401 / rate limit / dropped socket -- must leave
       // as a coded RemoteError, otherwise the Gateway replaces it with
       // `gateway/internal` and the user learns nothing (index.js contract in
-      // AGENTS.md 四之二, proved by BUGLIST B39-class experiments).
+      // AGENTS.md 五之二, proved by BUGLIST B39-class experiments).
       if (remoteErrorOf(error) !== undefined) throw error
       if (dl.signal.aborted) {
         throw remoteError(`模型调用超时（${Math.round(CALL_TIMEOUT_MS / 1000)} 秒）`, 'qdrant-extract/call-timeout')

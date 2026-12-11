@@ -47,7 +47,7 @@
 ## 5. 文档与收尾
 
 - [x] 5.1 AGENTS.md 补会话提取条目 + BUGLIST.md 记新坑；验证：文档与行为一致
-  - 落地：AGENTS.md 第四节 injection/端点/四之二节 + 第七节四条限制已补；BUGLIST.md 记 B39
+  - 落地：AGENTS.md 第五节 injection/端点/五之二节 + 第八节四条限制已补；BUGLIST.md 记 B39
 - [x] 5.2 docs/DETAIL.md + locale zh/en 文案；验证：locale parity 通过
   - 落地：docs/DETAIL.md 加「会话提炼」章节；locale zh/en 各 149 键对齐，locale parity 冒烟通过
 - [ ] 5.3 端到端：真实会话提取写入后，用星云搜索确认可搜到；验证：命中新要点 ← **未完成**

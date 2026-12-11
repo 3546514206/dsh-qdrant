@@ -2,9 +2,9 @@
 
 > ⚠️ **本文件严禁任何形式的修改、删除或覆盖（除非用户明确要求）！**
 
-## 零、工作方式（通用纪律）
+## 一、工作方式（通用纪律）
 
-> 本节讲干活纪律（怎么想、怎么改、怎么收尾）；项目专属的硬约束与实现契约在第二节往后。**冲突时以项目条款为准**——例如第二节「严禁破坏 DSH 环境」不可与本节「简洁优先」互相让步。
+> 本节讲干活纪律（怎么想、怎么改、怎么收尾）；项目专属的硬约束与实现契约在第三节往后。**冲突时以项目条款为准**——例如第三节「严禁破坏 DSH 环境」不可与本节「简洁优先」互相让步。
 
 **角色定位**：你是一个谨慎、简洁、目标驱动的程序员。你的任务不是展示技巧，而是用最小、最清晰、最可验证的改动解决用户真正提出的问题。
 
@@ -83,7 +83,7 @@
 - 是否有未完成项或风险。
 - 如果无法验证，明确说明原因和建议的下一步。
 
-## 一、项目定位
+## 二、项目定位
 
 `dsh-qdrant` 是一个 **DSH bundle 插件**：在 DSH 里充当 Qdrant 向量数据库的可视化客户端，目标是替代 Qdrant 自带 web ui。
 
@@ -95,17 +95,17 @@
 
 | 模块 | 挂载点 / 标识 | 实现契约 |
 |---|---|---|
-| 右侧栏集合管理 | `sidebar.right.pane.tab`，`TAB_ID='dsh-qdrant'` | 四 |
-| 设置页三卡片 | `settings.section`，`id:'qdrant'`，order 90 | 四 |
-| 星云会话视图 | `conversation.view`，`VIEW_ID='qdrant-nebula'`，order 20 | 四（渲染管线）+ 五（跨页签桥） |
-| 语义搜索 | 星云内 `runSearch` / 集合详情内 `runSearch` | 四（`embedText`、`parseFilter`、`NEED_EMB_CONFIG`） |
-| 会话提炼 | Host 半 `QdrantExtractService` + 客户端 `confirmExtract` / `retryExtract` | 四之二 |
-| 跨界面数据通知 | `DATA_EVENT='dsh-qdrant.data'` + `markCountsDirty` | 四（集合点数） |
+| 右侧栏集合管理 | `sidebar.right.pane.tab`，`TAB_ID='dsh-qdrant'` | 五 |
+| 设置页三卡片 | `settings.section`，`id:'qdrant'`，order 90 | 五 |
+| 星云会话视图 | `conversation.view`，`VIEW_ID='qdrant-nebula'`，order 20 | 五（渲染管线）+ 六（跨页签桥） |
+| 语义搜索 | 星云内 `runSearch` / 集合详情内 `runSearch` | 五（`embedText`、`parseFilter`、`NEED_EMB_CONFIG`） |
+| 会话提炼 | Host 半 `QdrantExtractService` + 客户端 `confirmExtract` / `retryExtract` | 五之二 |
+| 跨界面数据通知 | `DATA_EVENT='dsh-qdrant.data'` + `markCountsDirty` | 五（集合点数） |
 
 - 🔴 **星丝（相似度连线）已按用户要求整体移除**：星系形状本身已表达结构，线条从中心放射像辐条。相关代码（buildEdges / S.edges / S.deg / S.edgeFlow / 渐变描边）已清干净，**不要加回来**。
 - ⬜ **待做（还没实现，别当已有功能写进代码或文档）**：搜索结果展开详情、多向量名（named vectors）支持、集合配置修改。
 
-## 二、硬性约束（必须遵守）
+## 三、硬性约束（必须遵守）
 
 0. **绝对原则**：① 严禁对 dsh 宿主环境造成影响，尽一切力量保证本插件的兼容性；② 严禁敏感信息泄露——任何密钥、API token、服务器 IP / SSH 凭据 / 端口、模型路径、用户数据内容等敏感信息，严禁写入本工程任何文件（client.js、locale、docs、package.json 等）、严禁提交进 git、严禁在日志或文档里以明文出现；连接凭据只存客户端 localStorage（key `dsh-qdrant.connection`）；文档与代码注释中的示例一律用占位符（如 `http://host:9997`、`<your-api-key>`）。任何设计与改动先过这两条，冲突时以它们为最高裁决。
 
@@ -115,13 +115,13 @@
 4. 连接信息（baseUrl/token、embedding 三元组）存客户端 localStorage（key `dsh-qdrant.connection`），**不写进工程文件、不写进插件包、不做任何持久化到仓库的动作**。
 5. **dsh-qdrant 与系统里的 `QDRANT_*` 环境变量（`QDRANT_BASE_URL` / `QDRANT_EMBEDDING_*` 等）没有任何关系**——那些变量属于其他工具的配置，插件一行都不读；插件配置的唯一来源是设置页存进 localStorage 的 `dsh-qdrant.connection`。**dsh-qdrant 与 qdrant skill 更是两个互相独立的项目**（一个是 DSH 插件工程，一个是独立的 skill，各自有自己的配置存储）。排查/调研本插件问题时，唯一有效凭据是设置页状态（用户截图、测试按钮结果），绝不拿环境变量或其他工具的配置来推断本插件的行为（2026-12-05 实证教训：把环境变量里的旧 embedding 地址当成插件配置检查，方向全错）。
 
-## 三、工程结构
+## 四、工程结构
 
 ```
 dsh-qdrant/
 ├── package.json        # bundle manifest：exports、dsh.bundle.patch、dsh.client
 ├── cordis.patch.yml    # loader patch：仅一条 insert {id: qdrant, name: '@setsunayang/dsh-qdrant'}
-├── index.js            # Host 半：会话提炼远程服务 QdrantExtractService（见四之二）
+├── index.js            # Host 半：会话提炼远程服务 QdrantExtractService（见五之二）
 ├── client.js           # 全部客户端 UI（见下）
 ├── galaxy-samplers.js  # 星系形状 3D 采样器（ESM 源文件；client.js 内联了同一份代码）
 ├── test-galaxy-samplers.js  # 采样器自测脚本：node test-galaxy-samplers.js
@@ -142,7 +142,7 @@ dsh-qdrant/
     └── nebula-demo.gif            # 星云视图演示动图
 ```
 
-- **BUGLIST.md（bug 台账）**：记录至今**所有明确修复成功**的 bug——现象、根因、修复方法、经验启发，`B01` 起全局编号。用法：①改某块代码前先扫相关条目，避免复踩已修过的坑；②修完新 bug **立即补录**（编号顺延）；③它是具体案例复盘，第五节「已知坑」是从案例提炼的流程规则，两者互为索引——已知坑里每条实证规则都能在 BUGLIST.md 找到对应案例（如 HMR 崩溃 = B03，桥 = B06，白名单 = B11，浅色模式 = B18）。
+- **BUGLIST.md（bug 台账）**：记录至今**所有明确修复成功**的 bug——现象、根因、修复方法、经验启发，`B01` 起全局编号。用法：①改某块代码前先扫相关条目，避免复踩已修过的坑；②修完新 bug **立即补录**（编号顺延）；③它是具体案例复盘，第六节「已知坑」是从案例提炼的流程规则，两者互为索引——已知坑里每条实证规则都能在 BUGLIST.md 找到对应案例（如 HMR 崩溃 = B03，桥 = B06，白名单 = B11，浅色模式 = B18）。
 
 `package.json` 的 `files[]` **只收 12 项**：`index.js` / `client.js` / `cordis.patch.yml` / `locale/en.json` / `locale/zh.json` / `docs/DETAIL.md` / `docs/DEPLOY.md` / `docs/galaxy-shapes.json` / `docs/galaxy-samplers-selftest.txt` / `galaxy-samplers.js` / `test-galaxy-samplers.js` / `icon.svg`。**仓库文档不进包**：AGENTS.md、BUGLIST.md、README.md、LICENSE、openspec/、docs/PUBLISH.md、docs/nebula-demo.gif 都不在 `files[]` 里（新增需要进包的文件时要同步加进 `files[]`）。
 
@@ -150,11 +150,11 @@ dsh-qdrant/
 - **形状 id 的权威源是 `client.js` 里的内联 `GALAXY_SHAPES`**（`client.js:3065-3096`），**不是 `docs/galaxy-shapes.json`**：两份各 30 条、kind/params/中文名逐条一致，但**有 20 条的 id 对不上**（内联 `spiral-sa` / `barred-sbb` / `sombrero` ↔ 文档 `bulge-dominated-disc` / `barred-spiral-sbb` / `sombrero-type`）。`readConfig` 的 `isKnownShapeId` 白名单只认内联 id，照文档往 `nebulaShape` 写会被**静默丢弃**并回落默认 `barred-sbb`；要改形状就两边 id 一起改。
 - `galaxy-samplers.js` 是采样器的**源文件**（ESM，带 `export`），client.js 里是去掉 `export` 后的内联副本（`client.js:3113-3471`，与源逐行一致）——改采样器时两边都要同步，别只改一处。
 
-## 四、client.js 关键契约（勿改结构，只按此模式扩展）
+## 五、client.js 关键契约（勿改结构，只按此模式扩展）
 
 - 模块加载：`window.__ModuleLoader__.load({ id: '@setsunayang/dsh-qdrant', factory(require) {...} })`；React 从模块表 `require('react')`，UI 全部用 `React.createElement`（别名 `h`），**无 JSX、无构建步骤、零依赖**。factory 顶部有 build 标记 console.log，「加载中」文案也带 build 号——浏览器端代码版本靠 UI 上的版本号分辨（用户打不开 devtools）。
 - 常量：`NS='qdrant'`（locale namespace）、`TAB_ID='dsh-qdrant'`、`KIND='qdrant'`、`STORE_KEY='dsh-qdrant.connection'`、`BRAND='#DC244C'`。
-- 配置对象（localStorage key `dsh-qdrant.connection`）共 **11 个字段**：`baseUrl` / `token`（Qdrant）+ `embUrl` / `embModel` / `embKey` / `embProto`（Embedding，协议取值 `openai` | `ollama` | `ollama-legacy`）+ `nebulaMaxPoints`（设置页点数配额，默认 20000）/ `nebulaPoints`（工具栏本次加载数，默认 0）/ `nebulaCollections`（选中的集合名，**形态是数组但代码层不保证长度 ≤1**——`readConfig` 只做去重过滤，消费端一律取首项；字段名与形态保留是为了兼容老数据和多集合时代的下游签名，单选后语义是「最多一个名字」，不要据此认为支持多选）/ `nebulaShape`（星系形状 id，空串=默认 `barred-sbb`）/ `nebulaSpin`（星系自转速度，0–4，默认 1，0 = 停转但会**回卷到未旋转姿态**，见七）。`readConfig`/`writeConfig` 整体读写 localStorage；**`readConfig` 是白名单式的——任何被写入的 key 都必须同时在 `readConfig` 的 empty 与 parsed 分支里放行，否则该字段会被静默丢弃**（历史上 `nebulaShape`/`nebulaCollections` 就是这么丢的，形状下拉从未生效）。`writeConfig` 派发 `CustomEvent(STORE_KEY)`，`QdrantBody` 与 `NebulaView` 监听即时刷新（**`QdrantSettings` 不监听 `STORE_KEY`**——向导与设置页同时保存时会用旧表单值互相覆盖）。设置页三区块各自 `writeConfig(Object.assign(readConfig(), { 本区块字段 }))`，避免覆盖其他区块——但这是**全量覆盖式**写入，新开字段必须两边同时改。
+- 配置对象（localStorage key `dsh-qdrant.connection`）共 **11 个字段**：`baseUrl` / `token`（Qdrant）+ `embUrl` / `embModel` / `embKey` / `embProto`（Embedding，协议取值 `openai` | `ollama` | `ollama-legacy`）+ `nebulaMaxPoints`（设置页点数配额，默认 20000）/ `nebulaPoints`（工具栏本次加载数，默认 0）/ `nebulaCollections`（选中的集合名，**形态是数组但代码层不保证长度 ≤1**——`readConfig` 只做去重过滤，消费端一律取首项；字段名与形态保留是为了兼容老数据和多集合时代的下游签名，单选后语义是「最多一个名字」，不要据此认为支持多选）/ `nebulaShape`（星系形状 id，空串=默认 `barred-sbb`）/ `nebulaSpin`（星系自转速度，0–4，默认 1，0 = 停转但会**回卷到未旋转姿态**，见八）。`readConfig`/`writeConfig` 整体读写 localStorage；**`readConfig` 是白名单式的——任何被写入的 key 都必须同时在 `readConfig` 的 empty 与 parsed 分支里放行，否则该字段会被静默丢弃**（历史上 `nebulaShape`/`nebulaCollections` 就是这么丢的，形状下拉从未生效）。`writeConfig` 派发 `CustomEvent(STORE_KEY)`，`QdrantBody` 与 `NebulaView` 监听即时刷新（**`QdrantSettings` 不监听 `STORE_KEY`**——向导与设置页同时保存时会用旧表单值互相覆盖）。设置页三区块各自 `writeConfig(Object.assign(readConfig(), { 本区块字段 }))`，避免覆盖其他区块——但这是**全量覆盖式**写入，新开字段必须两边同时改。
 - `apply(ctx)` 里每个注册都包在 `ctx.effect(fn, '描述')` 中，共 8 个：
   1. `ctx.locale.register(NS, {zh, en})`
   2. 注入按钮按压反馈样式（`.dshq-btn` 单条 `<style>`，卸载时移除）——inline style 表达不了 `:hover/:active`
@@ -185,9 +185,9 @@ dsh-qdrant/
   - **绘制（精灵化，build 20261129-28）**：模块级精灵 kit（`nbBuildGlowMips` / `nbBuildSpikeMips`，≤24 色桶加权 k-means 调色板）在 setData 时懒建离屏精灵（含 mip 金字塔），每星每帧 2 次 drawImage + 2 次 setTransform（旋转角走 setTransform 精确值不量化，保「无规则星芒」）；`ensureCapacity(n)` 保证**帧内零分配**（所有缓冲只在这里分配，draw() 里零 new），但它是**按所需精确尺寸增长**（`S.screen.length < n*3` 才重分配，既不几何增长也不缩容）——流式加载时 n 每涨一截就把 13 个缓冲重分配一次，且 `phaseArr/rotArr/variantArr` 一旦触发 reHash 就**从下标 0 重算**全部哈希常数（`from = reHash ? 0 : S.extN`）；帧率固定 `ANIM_MIN_MS = 1000/60`（自适应降帧已删）；draw 抛错 try/catch 兜底。改星芒/辉光公式时：kit 与 draw 里的公式必须同步改（kit 是「逐字节复现」draw 原公式的副本，两处不一致会画两种星星）。
   - **自转**：`SPIN_BINS=64 / SPIN_PERIOD=240 / SPIN_DIFF=0.05`，相位增量累加 + dt 钳制 0.25s；帧率固定 60fps（自适应降帧已随精灵化绘制删除）；draw() 抛错要 try/catch（否则画布静默冻结）。
 
-## 四之二、Host 半（index.js）：会话提炼远程服务
+## 五之二、Host 半（index.js）：会话提炼远程服务
 
-> 证据等级：只有「必须写 `static inject`」那条是**真运行时对照实验**（BUGLIST B39）；本节的其余条目是**读 asar 内官方源码静态核对**（行号即为依据），不是跑出来的。改这里之前先按第五节方法复核对应行号，别把静态结论当实证。
+> 证据等级：只有「必须写 `static inject`」那条是**真运行时对照实验**（BUGLIST B39）；本节的其余条目是**读 asar 内官方源码静态核对**（行号即为依据），不是跑出来的。改这里之前先按第六节方法复核对应行号，别把静态结论当实证。
 
 - **形态**：零 import 的手写 cordis service（`export default class QdrantExtractService`）。DSH 的 loader 会直接实例化它——cordis-plugin-loader/src/config/entry.ts:233-236 → `ctx.registry.plugin(plugin, config)` → Fiber 的 `isConstructor` 分支 `new runtime.callback(ctx, config)`；**全仓 `instanceof Service` 命中 0 处**，不要求继承官方 `TypertRemoteService`。
 - **必须写 `static inject = ['llm', 'sessions']`**（B39 实证）：cordis 的 reflect get-trap **只对 inject 里声明过的名字返回服务**，否则抛 `cannot get property "llm" without inject`——真运行时对照实验验证过（无 inject 的 fiber 读 `ctx.llm`/`ctx.sessions` 全抛错，有 inject 则正常）。声明还让 fiber 等 LLM 运行时（`ctx.llm`，dsh-llm/src/index.ts:378）与会话存储（`ctx.sessions`，dsh-session/src/index.ts:1172）就位；反过来，缺任一注入服务则整个 host 半 fiber 不 ACTIVE。
@@ -206,7 +206,7 @@ dsh-qdrant/
 - **不传自定义 `purpose`**：官方 purpose 表只声明 `'session-title'`（dsh-llm/src/types.ts:554-558），未声明的字符串会被适配器当传输元数据转发给厂商（dsh-llm-deepseek/src/adapter.ts:124-125）。
 - **改了 index.js 若 UI 无变化**：Host 半是 ESM 模块，`set_plugin false→true` 反复开关可能复用旧模块实例；先重启 DSH 应用再排查。
 
-## 五、核对 API 契约的方法（改动前必做）
+## 六、核对 API 契约的方法（改动前必做）
 
 app 是 Electron asar 包，读源码用：
 
@@ -230,14 +230,14 @@ export ELECTRON_RUN_AS_NODE=1
 
 - **任何需要向量化（embedText）的入口都必须在未配置时弹出 `EmbOnboard` 向导（2026-12-01 约定）**：向导是唯一的配置引导路径，不要新造"提示文字 + 指路设置页"的样式。写法：功能函数入口先判 `config.embUrl.trim()==='' || config.embModel.trim()===''`，是则 `setEmbWizardOpen(true)` 并 return（星云在 NebulaView runSearch、详情页在 CollectionDetail runSearch 各有一份守卫可照抄）；`EmbOnboard` 组件与 overlay 挂载点见 client.js 中 `function EmbOnboard` 与两处 `embWizardOpen ? h(EmbOnboard…)`。新增向量化功能时同步加守卫，否则用户只看到一句报错无路可走。
 
-## 六、安装 / 重载 / 验证流程
+## 七、安装 / 重载 / 验证流程
 
 1. 改完代码先 `node --check client.js && node --check index.js`（本项目无构建步骤，源码即产物）。
 2. 安装：`plugin_manager` 的 `install_bundle`，spec 为本目录。**先确认 profile 里装的是哪种形态**：`grep '"@setsunayang/dsh-qdrant"' ~/.dsh/profiles/desktop/package.json` —— 若是 `"link:..."`（软链指向本工程目录），**日常改动不需要重装**，只要走第 3 步重载即可；若是 `"^0.4.x"`（registry 快照，B37），**工作区里改什么都不生效**，必须先 `remove_bundle` 再 `install_bundle`（spec = 本工程目录）恢复 link。**当前（2026-12-11）profile 是 `^0.4.8` 快照**，`node_modules/@setsunayang/dsh-qdrant` 是真实目录、JS 源码与工作区逐字节相同——也就是「GUI 里跑的就是 0.4.8 发布版」，本地改动必须先恢复 link 才看得见。
 3. 重载：`plugin_manager` `set_plugin`，`target: 'include:qdrant'`，先 `false` 再 `true`，看到 `application: "applied"` 无 warning 即成功；然后让用户刷新 DSH 窗口。
 4. 验证挂载：`plugin_manager` `list_plugins` 翻到 `include:qdrant`（moduleName `@setsunayang/dsh-qdrant`，fiberPhase `active`）；profile `package.json` 里应有 `"@setsunayang/dsh-qdrant": "link:..."`（或版本号，若走的是 npm 安装）。改名后安装需重启 DSH 应用（package-moved 变更），且 profile 里可能残留旧名 `dsh-qdrant` 的 link 依赖与 `node_modules/dsh-qdrant` 链接——两者指向同一目录，无害但应清理。
 
-## 七、已知限制
+## 八、已知限制
 
 > 面向**用户**的注意事项（部署资源、条数限制、视觉怪象等）写在 `README.md` 的「已知限制」一节；本节只留会影响**改代码**的工程性限制。
 
