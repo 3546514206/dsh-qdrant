@@ -6,26 +6,23 @@
 
 `dsh-qdrant` 是一个 **DSH bundle 插件**：在 DSH 里充当 Qdrant 向量数据库的可视化客户端，目标是替代 Qdrant 自带 web ui。
 
-当前进度（v0.4.8 开发中：会话提炼 openspec nebula-session-extract + 五轮 team 审查修复 + 提示浮层化 + **B42 两段修复（错误信封 details + 模型路由改读投影）+ B43 三级路由（Agent 实时选择优先，并加 `route()` 探针在对话框里显示所用模型）+ B44 写入后跨界面刷新（星云按窗口余量重载，右侧栏点数走脏标记）+ B45 五项边角修复（流式期间不打断、truncated 判游标、刷新失败恢复旧云、脏标记带代次、失败态独立）+ B46 第二轮七处边角（游标存在性判断、取消后不写缓存、未知集合整表重拉、恢复旧云回 ready、points_count 归一、tick 后复查取消、中文编号剥离）**，build 20261206-70 已落盘、**未提交未推送**，等用户 GUI 点按钮做端到端验收；命中并集填充 v0.4.7 已发；单选下拉 v0.4.5 已验证；v0.4.6 设置侧栏图标 + npm 包 + 市场收录已发）：
+**本文件只写「AI 干活要用的东西」**：硬性约束、实现契约、坑、流程。**面向人的功能介绍、用法、限制一律写 `README.md` 与 `docs/DETAIL.md`**——功能描述不要往本文件里堆（用户拍板：README 给人看，AGENTS 给 AI 看）。
 
-- ✅ 右侧栏入口（Guide 卡片 + 独立 tab，芯片带品牌红图标）
-- ✅ 设置页：三张独立卡片——「Qdrant 设置」（Base URL + Token）、「Embedding 服务」（协议 + URL + 模型名 + Token）、「星云视图」（点数配额 + 星系自转速度），各自独立的保存 / 测试按钮，状态互不干扰
-- ✅ Embedding 协议可选：OpenAI 兼容（`/embeddings`）、Ollama（`/api/embed`）、Ollama 旧版（`/api/embeddings`），下拉切换；三种协议各自独立拼请求体与解析响应（旧版用 `prompt`，新版用 `input`）
-- ✅ 未配置时右侧栏显示友好提示
-- ✅ 集合列表（含点数）+ 新建集合（名称/维度/距离度量）
-- ✅ 集合详情（点数/维度/状态）+ 删除集合（两次点击确认）
-- ✅ 样例数据：紧凑列表（id + payload 摘要，截断 160 字，悬停看全文）
-- ✅ 向量查看：「显示向量」开关，scroll 带 `with_vector`（超长截断显示维度）
-- ✅ payload 过滤：`字段=值` 格式，多条件 `&&` 连接，值自动识别数字/布尔/字符串；对样例与搜索同时生效
-- ✅ 向量搜索：文字 → Embedding 服务 → Qdrant `points/search`，Top-20（id + 相似度 + payload）；未配置 Embedding 服务时显示提示而非报错
-- ✅ 星云会话视图（`conversation.view` slot，id `qdrant-nebula`，order 20 → 排在对话/轨迹之后）：工具栏下拉**单选一个集合**（v0.4.5 起；此前是多选合并，见 BUGLIST B34/B35）、30 种星系形状可切换（默认经典棒旋）、星系绕中心轴差速自转（核快缘慢，速度可在设置页调）、流式加载（第一帧即最终形状，不变形）、恒星光谱配色 + 填充星芒画法、拖拽旋转/滚轮缩放/悬停高亮/点选浮动气泡（payload 段落化、时间格式化、可拖可缩）、语义搜索命中发光（**命中并集填充**，v0.4.7 起，openspec nebula-search-hit-union + BUGLIST B38：未加载的命中点按原始 id retrieve 带回，等量淘汰尾部未命中、总量不超加载数限制，`nebulaFillSession` 模块级句柄 + `cancelled()` 双复检，保留星颜色逐星不变）、浅色主题自动调柔、四周渐变过渡带、会话内持久（切页签不丢、进度不中断、数据与搜索结果都跟着走桥）
-- ✅ 星云只拉点 id（`with_vector: false`）：星星坐标来自星系形状采样器，向量不参与渲染，也不传输
-- ✅ 星云点数双字段：设置页「点数配额」（`nebulaMaxPoints`）与工具栏「本次加载数」（`nebulaPoints`），实际加载量 = 两者取小。**语义（build 20261129-31 定稿）**：两个字段都落盘、都跨会话保存——星云缓存本来就是模块级的（页面不刷新就活着），「本次加载数每会话归零」会造成「计数归零但天空还是上次星星」的错位（用户拍板改成跨会话）。首次使用默认 0（空星云），加载后由 `commitLimit` 写回 config；配 0 时清掉 nebulaCache.data（下一个挂载不复活旧云）。设置页保存只会把超配额的本次加载数**向下夹**，不会重置成 0；注意配额下调时只夹显示值不写盘，配额回升会恢复存储的旧值（下次 commitLimit 才落盘清洗，commitLimit 的写盘在等值早退之前，保证残留一定会被洗掉）
-- ✅ 渲染健壮性（build 20261129-26）：星点越过相机平面时投影 depth 夹取 ≥0.05，`g.arc` 的 IndexSizeError 整类绝迹（实证：spiral-sa 核球大，采样点能甩到 DIST=3.2 之外）
-- ✅ 增量聚类（build 20261129-27）：流式加载不再每块全量重跑 k-means，新星就近认领簇心、攒够阈值才整体重算——万点级加载从「每块百万次距离运算」降到全程个位数次全量（见四、渲染管线）
-- ✅ 精灵化绘制（build 20261129-28）：辉光/星核/星芒预渲染成离屏精灵，每星每帧 2 次 drawImage + 2 次 setTransform，画布调用从 ~10 次/星降到 4 次/星；无头基准实测 n=10240 每帧 JS 22ms→4ms、每 chunk setData 11ms→2.1ms，n=30000 帧均 11.8ms 仍在 60fps 预算内。视觉零删减（闪烁/辉光/星芒/亮度全保留）
-- 🔴 星丝（相似度连线）已按用户要求整体移除：星系形状本身已表达结构，线条从中心放射像辐条。相关代码（buildEdges / S.edges / S.deg / S.edgeFlow / 渐变描边）已清干净，不要再加回来
-- ⬜ 待做：搜索结果展开详情、多向量名（named vectors）支持、集合配置修改
+版本状态（截至 2026-12-11）：**v0.4.8 已发 npm**（2026-12-06 23:41 CST，`dist-tags.latest=0.4.8`），git tag `v0.4.8`，build `20261206-70`；HEAD `f26515e` 与 origin/main 同步。v0.4.8 之后只剩**等用户在 GUI 点按钮做端到端验收**（openspec `nebula-session-extract` 任务 5.3 只能由用户点，agent 点不了）。历史与近期修复见 `BUGLIST.md`（B01 起编号，v0.4.8 一轮修了 B42–B46 共 20 处）。
+
+### 功能模块索引（AI 导航：功能怎么用看 README，实现怎么做看右列）
+
+| 模块 | 挂载点 / 标识 | 实现契约 |
+|---|---|---|
+| 右侧栏集合管理 | `sidebar.right.pane.tab`，`TAB_ID='dsh-qdrant'` | 四 |
+| 设置页三卡片 | `settings.section`，`id:'qdrant'`，order 90 | 四 |
+| 星云会话视图 | `conversation.view`，`VIEW_ID='qdrant-nebula'`，order 20 | 四（渲染管线）+ 五（跨页签桥） |
+| 语义搜索 | 星云内 `runSearch` / 集合详情内 `runSearch` | 四（`embedText`、`parseFilter`、`NEED_EMB_CONFIG`） |
+| 会话提炼 | Host 半 `QdrantExtractService` + 客户端 `confirmExtract` / `retryExtract` | 四之二 |
+| 跨界面数据通知 | `DATA_EVENT='dsh-qdrant.data'` + `markCountsDirty` | 四（集合点数） |
+
+- 🔴 **星丝（相似度连线）已按用户要求整体移除**：星系形状本身已表达结构，线条从中心放射像辐条。相关代码（buildEdges / S.edges / S.deg / S.edgeFlow / 渐变描边）已清干净，**不要加回来**。
+- ⬜ **待做（还没实现，别当已有功能写进代码或文档）**：搜索结果展开详情、多向量名（named vectors）支持、集合配置修改。
 
 ## 二、硬性约束（必须遵守）
 
@@ -47,25 +44,36 @@ dsh-qdrant/
 ├── client.js           # 全部客户端 UI（见下）
 ├── galaxy-samplers.js  # 星系形状 3D 采样器（ESM 源文件；client.js 内联了同一份代码）
 ├── test-galaxy-samplers.js  # 采样器自测脚本：node test-galaxy-samplers.js
-├── BUGLIST.md          # 已修复 bug 台账（仓库文档，同 AGENTS.md 不入 bundle files）
-├── locale/en.json      # 英文文案 + meta.title/description/detail
-├── locale/zh.json      # 中文文案 + meta.title/description/detail
+├── AGENTS.md           # 本文件：项目宪法（仓库文档，不入 bundle files）
+├── BUGLIST.md          # 已修复 bug 台账（仓库文档，不入 bundle files）
+├── README.md           # 面向人的说明：功能、用法、已知限制（仓库文档，不入 bundle files）
+├── LICENSE             # 许可证（仓库文档，不入 bundle files）
+├── openspec/           # OpenSpec 规范与变更提案（changes/ specs/ config.yaml，仓库文档，不入 bundle files）
+├── locale/en.json      # 仅 meta.title / meta.description / meta.detail
+├── locale/zh.json      # 仅 meta.title / meta.description / meta.detail
 ├── icon.svg            # Qdrant 官方标志（Simple Icons，CC0；品牌红 #DC244C）
 └── docs/
     ├── DETAIL.md                  # 插件详情页展示的说明文档
+    ├── DEPLOY.md                  # 部署说明
+    ├── PUBLISH.md                 # 发布流程说明
     ├── galaxy-shapes.json         # 30 种星系形态元数据（id/中文名/类型/采样参数）
-    └── galaxy-samplers-selftest.txt  # 采样器自测输出留档
+    ├── galaxy-samplers-selftest.txt  # 采样器自测输出留档
+    └── nebula-demo.gif            # 星云视图演示动图
 ```
 
 - **BUGLIST.md（bug 台账）**：记录至今**所有明确修复成功**的 bug——现象、根因、修复方法、经验启发，`B01` 起全局编号。用法：①改某块代码前先扫相关条目，避免复踩已修过的坑；②修完新 bug **立即补录**（编号顺延）；③它是具体案例复盘，第五节「已知坑」是从案例提炼的流程规则，两者互为索引——已知坑里每条实证规则都能在 BUGLIST.md 找到对应案例（如 HMR 崩溃 = B03，桥 = B06，白名单 = B11，浅色模式 = B18）。
 
-`files` 数组必须包含以上全部文件，新增文件后要同步加进去。`galaxy-samplers.js` 是采样器的**源文件**（ESM，带 `export`），client.js 里是去掉 `export` 后的内联副本——改采样器时两边都要同步，别只改一处。
+`package.json` 的 `files[]` **只收 12 项**：`index.js` / `client.js` / `cordis.patch.yml` / `locale/en.json` / `locale/zh.json` / `docs/DETAIL.md` / `docs/DEPLOY.md` / `docs/galaxy-shapes.json` / `docs/galaxy-samplers-selftest.txt` / `galaxy-samplers.js` / `test-galaxy-samplers.js` / `icon.svg`。**仓库文档不进包**：AGENTS.md、BUGLIST.md、README.md、LICENSE、openspec/、docs/PUBLISH.md、docs/nebula-demo.gif 都不在 `files[]` 里（新增需要进包的文件时要同步加进 `files[]`）。
+
+- **界面文案不在 `locale/*.json` 里**：locale 两个文件**只有 `meta.title` / `meta.description` / `meta.detail`**（给插件市场/详情页用）；所有界面文案都内联在 `client.js` 顶部的 zh/en 文案对象里（`client.js:26-333`），改文案改 client.js，**不要去改 locale/**。
+- **形状 id 的权威源是 `client.js` 里的内联 `GALAXY_SHAPES`**（`client.js:3065-3096`），**不是 `docs/galaxy-shapes.json`**：两份各 30 条、kind/params/中文名逐条一致，但**有 20 条的 id 对不上**（内联 `spiral-sa` / `barred-sbb` / `sombrero` ↔ 文档 `bulge-dominated-disc` / `barred-spiral-sbb` / `sombrero-type`）。`readConfig` 的 `isKnownShapeId` 白名单只认内联 id，照文档往 `nebulaShape` 写会被**静默丢弃**并回落默认 `barred-sbb`；要改形状就两边 id 一起改。
+- `galaxy-samplers.js` 是采样器的**源文件**（ESM，带 `export`），client.js 里是去掉 `export` 后的内联副本（`client.js:3113-3471`，与源逐行一致）——改采样器时两边都要同步，别只改一处。
 
 ## 四、client.js 关键契约（勿改结构，只按此模式扩展）
 
 - 模块加载：`window.__ModuleLoader__.load({ id: '@setsunayang/dsh-qdrant', factory(require) {...} })`；React 从模块表 `require('react')`，UI 全部用 `React.createElement`（别名 `h`），**无 JSX、无构建步骤、零依赖**。factory 顶部有 build 标记 console.log，「加载中」文案也带 build 号——浏览器端代码版本靠 UI 上的版本号分辨（用户打不开 devtools）。
 - 常量：`NS='qdrant'`（locale namespace）、`TAB_ID='dsh-qdrant'`、`KIND='qdrant'`、`STORE_KEY='dsh-qdrant.connection'`、`BRAND='#DC244C'`。
-- 配置对象（localStorage key `dsh-qdrant.connection`）字段：`baseUrl` / `token`（Qdrant）+ `embUrl` / `embModel` / `embKey` / `embProto`（Embedding，协议取值 `openai` | `ollama` | `ollama-legacy`）+ `nebulaMaxPoints`（设置页点数配额）/ `nebulaPoints`（工具栏本次加载数）/ `nebulaCollections`（选中的集合名，**恒为长度 ≤1 的数组**——字段名与形态保留是为了兼容老数据和多集合时代的下游签名，单选后语义是「最多一个名字」，不要据此认为支持多选）/ `nebulaShape`（星系形状 id）/ `nebulaSpin`（星系自转速度，0–4，默认 1，0 = 不转）。`readConfig`/`writeConfig` 整体读写 localStorage；**`readConfig` 是白名单式的——任何被写入的 key 都必须同时在 `readConfig` 的 empty 与 parsed 分支里放行，否则该字段会被静默丢弃**（历史上 `nebulaShape`/`nebulaCollections` 就是这么丢的，形状下拉从未生效）。`writeConfig` 派发 `CustomEvent(STORE_KEY)`，`QdrantBody` 与 `NebulaView` 监听即时刷新。设置页三区块各自 `writeConfig(Object.assign(readConfig(), { 本区块字段 }))`，避免覆盖其他区块。
+- 配置对象（localStorage key `dsh-qdrant.connection`）共 **11 个字段**：`baseUrl` / `token`（Qdrant）+ `embUrl` / `embModel` / `embKey` / `embProto`（Embedding，协议取值 `openai` | `ollama` | `ollama-legacy`）+ `nebulaMaxPoints`（设置页点数配额，默认 20000）/ `nebulaPoints`（工具栏本次加载数，默认 0）/ `nebulaCollections`（选中的集合名，**形态是数组但代码层不保证长度 ≤1**——`readConfig` 只做去重过滤，消费端一律取首项；字段名与形态保留是为了兼容老数据和多集合时代的下游签名，单选后语义是「最多一个名字」，不要据此认为支持多选）/ `nebulaShape`（星系形状 id，空串=默认 `barred-sbb`）/ `nebulaSpin`（星系自转速度，0–4，默认 1，0 = 停转但会**回卷到未旋转姿态**，见七）。`readConfig`/`writeConfig` 整体读写 localStorage；**`readConfig` 是白名单式的——任何被写入的 key 都必须同时在 `readConfig` 的 empty 与 parsed 分支里放行，否则该字段会被静默丢弃**（历史上 `nebulaShape`/`nebulaCollections` 就是这么丢的，形状下拉从未生效）。`writeConfig` 派发 `CustomEvent(STORE_KEY)`，`QdrantBody` 与 `NebulaView` 监听即时刷新（**`QdrantSettings` 不监听 `STORE_KEY`**——向导与设置页同时保存时会用旧表单值互相覆盖）。设置页三区块各自 `writeConfig(Object.assign(readConfig(), { 本区块字段 }))`，避免覆盖其他区块——但这是**全量覆盖式**写入，新开字段必须两边同时改。
 - `apply(ctx)` 里每个注册都包在 `ctx.effect(fn, '描述')` 中，共 8 个：
   1. `ctx.locale.register(NS, {zh, en})`
   2. 注入按钮按压反馈样式（`.dshq-btn` 单条 `<style>`，卸载时移除）——inline style 表达不了 `:hover/:active`
@@ -73,14 +81,14 @@ dsh-qdrant/
   4. `ctx.slots.inject('sidebar.right.pane.tab', {name, key: TAB_ID, locale: NS}, QdrantBody)`——**key 必须等于 tab 定义的 id**
   5. `ctx.slots.inject('sidebar.right.pane.tab.title', {name, key: TAB_ID, locale: NS}, QdrantTitle)`——tab 芯片图标+文字（`useTabInfo()` 取 `tab.title`）
   6. `ctx.slots.inject('settings.section', {name, id:'qdrant', order:90, label, locale: NS}, QdrantSettings)`
-  7. `ctx.slots.inject('conversation.view', () => ctx.slots.register({name:'conversation.view', id:VIEW_ID, order:20, label, locale:NS}, (viewProps)=>h(NebulaBoundary,null,h(NebulaView,viewProps))))`——**order 20 让「星云」排在对话(0)/轨迹(10)之后**；外层必须包错误边界（`NebulaBoundary`），否则组件异常整页白屏
-  8. `ctx.slots.inject('settings.section.icon', () => ctx.slots.register({name:'settings.section.icon', id:'qdrant'}, (p)=>h(QdrantIcon,{size:p?.size??16})))`——设置侧栏导航图标（v0.4.6 起）；座位按 section id 匹配，不传 color，跟随导航文字色
+  7. `ctx.slots.inject('settings.section.icon', () => ctx.slots.register({name:'settings.section.icon', id:'qdrant'}, (p)=>h(QdrantIcon,{size:p?.size??16})))`——设置侧栏导航图标（v0.4.6 起）；座位按 section id 匹配，不传 color，跟随导航文字色
+  8. `ctx.slots.inject('conversation.view', () => ctx.slots.register({name:'conversation.view', id:VIEW_ID, order:20, label, locale:NS}, (viewProps)=>h(NebulaBoundary,null,h(NebulaView,viewProps))))`——**order 20 让「星云」排在对话(0)/轨迹(10)之后**；外层必须包错误边界（`NebulaBoundary`），否则组件异常整页白屏
 - **交互反馈的分层规则（B36，2026-12-03）**：inline style 优先级高于一切 CSS 选择器（含 `:hover/:active`），所以基础 paint（按钮/输入框的 background、border）只写在 `<style>` 的 `.dshq-btn`/`.dshq-field` 类规则里，buttonStyle/inputStyle **不得**再写这两个属性；需要特殊外观的覆盖（品牌红主按钮、删除确认红边、limitFlash 背景）才写 inline。想让伪类改变的属性，绝不能出现在 inline 里。
 - `inject: ['slots', 'locale', 'sidebarRight', 'sidebarRightTabs', 'sessions', 'uiConversation', 'connection']`（v0.4.8）；**每一个 inject 项都是激活闸门——缺服务则整个插件不 ACTIVE**，所以只声明真正用到的。`'remote'` 已删：宿主半边由 connection RPC 访问，`ctx.remote` 全文件零调用。`'sessions'`/`'uiConversation'` 供会话提取读取消息，`'connection'` 供 RPC。`package.json` 的 `dsh.client.inject` 需含 `@deepseek-ai/dsh-client-locale`、`@deepseek-ai/dsh-client-connection`、`@deepseek-ai/dsh-client-ui-conversation`、`@deepseek-ai/dsh-client-ui-sidebar-right`、`@deepseek-ai/dsh-client-ui-settings`、`@deepseek-ai/dsh-api-gateway`、`@deepseek-ai/dsh-api-session-controller`（激活排序用，不 import 为模块）。
-- Qdrant REST 封装：统一入口 `apiRequest(method, config, path, payload)`（10 秒 Promise.race 超时，见下），`apiGet` / `apiPost` / `apiPut` / `apiDelete` 都是薄封装；自动带 `api-key` header，错误拼 HTTP 状态 + Qdrant `status.error`。
+- Qdrant REST 封装：统一入口 `apiRequest(method, config, path, payload, timeoutMs)`（第 5 参可覆盖超时，默认 10 秒，见下），`apiGet` / `apiPost` / `apiPut` / `apiDelete` 都是薄封装；另有一个带超时的 POST 变体 `apiPostTimeout(config, path, payload, ms)`（大集合滚动与空集合探针用它）。自动带 `api-key` header，错误拼 HTTP 状态 + Qdrant `status.error`。
 - 已用端点：`GET /collections`、`GET /collections/{name}`、`POST /collections/{name}/points/scroll`（limit 10）、`POST /collections/{name}/points/search`（向量搜索）、`PUT /collections/{name}`（建集合）、`DELETE /collections/{name}`（删集合）、`POST /collections/{name}/points`（按 id 取点，v0.4.7 起）、`PUT /collections/{name}/points`（会话提取写入，v0.4.8 起）。
-- 超时：`REQUEST_TIMEOUT_MS=10000`；`withTimeout(promise)` 用 Promise.race 强制裁决（setTimeout reject + 成功后清 timer）。**教训：AbortSignal.timeout 在该 webview 中创建了但从不触发，不可依赖**；fetchTimeout() 保留 signal 仅作尽力清理。
-- 网络错误文案定稿（用户拍板，极简一句）：`wrapNetError`——TypeError → 「请检查连接配置」；超时 → 「请求超时（10 秒）：服务器未响应，地址或端口可能有误」。**教训：no-cors 探测对任何 HTTP 应答都算可达，不能区分 CORS 拦截与连不上，已回退；用户偏好一句可行动的话，不解释机制。**
+- 超时：`REQUEST_TIMEOUT_MS=10000`；`withTimeout(promise, ms)` 是**手写 `new Promise` + setTimeout 裁决**（超时抛 `name='TimeoutError'` 的 Error，promise 落地后清 timer），**不是 Promise.race**。**教训：AbortSignal.timeout 在该 webview 中创建了但从不触发，不可依赖**；`fetchTimeout()` 返回的 signal 只在**没传 timeoutMs** 时才挂到 fetch 上（`apiRequest` 里 `const extra = timeoutMs ? {} : fetchTimeout();`），传了超时就完全不挂——否则默认 10 秒的 signal 会把 60 秒的大集合滚动提前掐断（`PAGE_TIMEOUT_MS=60000`，滚动与空集合探针走 `apiPostTimeout`）。
+- 网络错误文案定稿（用户拍板，极简一句）：`wrapNetError(e, timeoutMs)`——TypeError → 「请检查连接配置」；超时 → 「请求超时（N 秒）：服务器未响应，地址或端口可能有误」；`/array buffer allocation|invalid array length/i` → 「内存不足：点数上限超出浏览器可用内存，请调小「点数上限」后重试」。**教训：no-cors 探测对任何 HTTP 应答都算可达，不能区分 CORS 拦截与连不上，已回退；用户偏好一句可行动的话，不解释机制。**
 - Embedding：`embedText(config, text)` 按 `config.embProto` 走三种协议之一（`Authorization: Bearer embKey`），未配置时抛 `NEED_EMB_CONFIG` 由 UI 转提示：
   - `openai`（默认）：`{embUrl}/embeddings`，body `{model, input:[text]}`，取 `data[0].embedding`
   - `ollama`：`{embUrl}/api/embed`，body `{model, input:[text]}`，取 `embeddings[0]`
@@ -93,7 +101,7 @@ dsh-qdrant/
   - **采样**：每次加载重掷种子 `mulberry32((Date.now() ^ hashStr(names.join('|') + limit)) >>> 0)`，逐块 `sampler(shape.params, m, galaxyRand)` 追加进 `gRaw`（Float32Array(limit*3)）。注意「坐标尺度约 [-1,1]」的注释对 **spiral-sa 不成立**（bulge=0.9 的核球高斯 3σ 尾巴实测可到模长 3.6）。
   - **投影**：`DIST=3.2, FOV=2.0`；`depth = DIST - z2` **必须夹取**——现行 `if (!(depth > 0.05)) depth = 0.05;`（负数 / 零 / NaN 一并吞掉），否则 pers/rad 变负、`g.arc` 抛 IndexSizeError。夹取后星点落画布外被裁掉（物理正确）。别删这行。
   - **聚类（增量，build 20261129-27）**：`kmeansAssign` 未动（只返回 labels，无质心）；`fullCluster` 跑全量后**从分区反推质心**存 `centroids`；每块判定 `!centroids || centK !== kFor(rawN) || newSince >= Math.max(NEBULA_RECLUSTER_MIN /*512*/, rawN >> 1)`，不满足走廉价路径（新星 `kFor` 就近认领质心，读 gRaw，O(k)/点）。`makeStarColors(labels, n, k, out, from)` 第 4 参复用输出数组（流式传 `colorsBuf`）、第 5 参只刷 `[from, n)`（廉价路径传 `colorFrom = clusterN`，旧色不动）。加载收尾若 `newSince > 0` 补一次全量，保证最终分区干净。
-  - **绘制（精灵化，build 20261129-28）**：模块级精灵 kit（`nbBuildGlowMips` / `nbBuildSpikeMips`，≤24 色桶加权 k-means 调色板）在 setData 时懒建离屏精灵（含 mip 金字塔），每星每帧 2 次 drawImage + 2 次 setTransform（旋转角走 setTransform 精确值不量化，保「无规则星芒」）；`ensureCapacity` 复用全部帧缓冲，帧内零分配；帧率固定 `ANIM_MIN_MS = 1000/60`（自适应降帧已删）；draw 抛错 try/catch 兜底。改星芒/辉光公式时：kit 与 draw 里的公式必须同步改（kit 是「逐字节复现」draw 原公式的副本，两处不一致会画两种星星）。
+  - **绘制（精灵化，build 20261129-28）**：模块级精灵 kit（`nbBuildGlowMips` / `nbBuildSpikeMips`，≤24 色桶加权 k-means 调色板）在 setData 时懒建离屏精灵（含 mip 金字塔），每星每帧 2 次 drawImage + 2 次 setTransform（旋转角走 setTransform 精确值不量化，保「无规则星芒」）；`ensureCapacity(n)` 保证**帧内零分配**（所有缓冲只在这里分配，draw() 里零 new），但它是**按所需精确尺寸增长**（`S.screen.length < n*3` 才重分配，既不几何增长也不缩容）——流式加载时 n 每涨一截就把 13 个缓冲重分配一次，且 `phaseArr/rotArr/variantArr` 一旦触发 reHash 就**从下标 0 重算**全部哈希常数（`from = reHash ? 0 : S.extN`）；帧率固定 `ANIM_MIN_MS = 1000/60`（自适应降帧已删）；draw 抛错 try/catch 兜底。改星芒/辉光公式时：kit 与 draw 里的公式必须同步改（kit 是「逐字节复现」draw 原公式的副本，两处不一致会画两种星星）。
   - **自转**：`SPIN_BINS=64 / SPIN_PERIOD=240 / SPIN_DIFF=0.05`，相位增量累加 + dt 钳制 0.25s；帧率固定 60fps（自适应降帧已随精灵化绘制删除）；draw() 抛错要 try/catch（否则画布静默冻结）。
 
 ## 四之二、Host 半（index.js）：会话提炼远程服务
@@ -134,7 +142,7 @@ export ELECTRON_RUN_AS_NODE=1
 - `cordis_inspect_query` 的 `input` 参数传不进去（一直报 "input" must be an object），只能省略 input，所以无法按 name 过滤 Config 列表或带 root 查 Slots。
 - 浏览器访问 GUI 需要认证，agent 无法直接目视验证界面；UI 验证靠用户确认（loading 文案里的 build 号是主要手段）。
 - Windows 下 ssh 远程命令含引号/管道会被吞：复杂远程脚本先 base64 编码，远端 `echo <b64> | base64 -d | bash`。
-- **星云视图的跨页签状态必须走 `nebulaNotify` 桥，不能用组件闭包里的 setter（2026-11-29 实证）**：会话视图组件在切页签（对话 / 轨迹 / 星云）时会卸载再挂载，新旧是两个不同的 React 实例；而星云的数据加载是异步循环，组件卸载后**仍会继续跑**。凡是「用户切走也要继续、并且切回来要立刻看到」的状态（data / phase / progress / streaming / error / hits / searchError），统一走模块级 `nebulaNotify`（client.js:579 定义，NebulaView 每次渲染把 setter 注册进去、卸载时置 null）转发给**当前挂载的实例**，同时写 `nebulaCache` 供下次挂载取初值。桥对象的完整键（client.js:2152 `const mine = {...}`）：`setPhase / setProgress / setStreaming / setLoadError / setNebulaData / setNebulaHits / setNebulaSearchError`——新增跨实例状态时同步扩这个对象和 `nebulaCache` 字段。commit 写数据的原则（client.js:2200）：有桥走桥、无桥且实例存活走本地 setData、否则只写缓存；旧实例 cleanup 只在 `nebulaNotify === mine` 时才置 null（防止打死新实例的桥）。踩过的坑：结果直接调「发起那次加载的实例」的 `setData`（闭包绑定）→ 卸载后写入被 React 丢弃 → 用户看到「切走再切回：进度在涨（进度走桥）但星星不实时长（数据走闭包，被丢弃），再切一次星星暴增（新实例读到已攒满的缓存）」。同理，任何新加的跨实例状态都要先想清楚"没人挂载时它去哪"。
+- **星云视图的跨页签状态必须走 `nebulaNotify` 桥，不能用组件闭包里的 setter（2026-11-29 实证）**：会话视图组件在切页签（对话 / 轨迹 / 星云）时会卸载再挂载，新旧是两个不同的 React 实例；而星云的数据加载是异步循环，组件卸载后**仍会继续跑**。凡是「用户切走也要继续、并且切回来要立刻看到」的状态（data / phase / progress / streaming / error / hits / searchError），统一走模块级 `nebulaNotify`（client.js:1329 定义，NebulaView 每次渲染把 setter 注册进去、卸载时置 null）转发给**当前挂载的实例**，同时写 `nebulaCache` 供下次挂载取初值。桥对象的完整键（client.js:3920 `const mine = {...}`，共 8 个）：`setPhase / setProgress / setStreaming / setLoadError / setNebulaData / setNebulaHits / setNebulaSearchError / setExtractState`——新增跨实例状态时同步扩这个对象和 `nebulaCache` 字段。commit 写数据的原则（client.js:4050）：有桥走桥、无桥且实例存活走本地 setData、否则只写缓存；旧实例 cleanup 只在 `nebulaNotify === mine` 时才置 null（防止打死新实例的桥）。踩过的坑：结果直接调「发起那次加载的实例」的 `setData`（闭包绑定）→ 卸载后写入被 React 丢弃 → 用户看到「切走再切回：进度在涨（进度走桥）但星星不实时长（数据走闭包，被丢弃），再切一次星星暴增（新实例读到已攒满的缓存）」。同理，任何新加的跨实例状态都要先想清楚"没人挂载时它去哪"。
 - **改包名的残留必须当场清干净（B31）**：DSH 元信息校验要求「icon 所在包的 package.json name ≡ 插件 specifier 的包名」；profile 里残留的旧名孤儿 link 会成为裸名解析入口，让校验按旧名失败（报 icon must remain inside its package directory）。装/装回一律用完整 scoped 名；发布 npm 前用 `npm pack --dry-run` 解包核对三处名字契约一致，同版本不可重发，改内容必须升版本。
 - **link 依赖会被 registry 快照顶掉（2026-12-04 实证，B37）**：在做 npm 发布 / 安装 npm 包一类操作后，profile 里的 `link:` 依赖可能被替换成**钉死版本的 registry 快照**（`node_modules/@setsunayang/dsh-qdrant` 从软链接变成真实目录，package.json 从 `"link:..."` 变成 `"0.4.x"`）。此时工作区里改什么都不会生效——重载、重启应用都只跑旧快照，症状极像「代码被回退」。排查口诀：UI 异常先 `ls -ld` 看 profile 里是不是软链、`grep '"@setsunayang/dsh-qdrant"' profile/package.json` 是不是 `link:`。修复：`plugin_manager remove_bundle '@setsunayang/dsh-qdrant'` → `install_bundle`（spec=本工程目录）恢复 link。注意管理器对「同名已安装」会报 `already-installed` 拒绝重装，必须先 remove。
 - **client.js 多步编辑会触发渲染进程崩溃（2026-11-29 实证）**：DSH 客户端带 HMR，client.js 每次落盘都会被立即热加载进浏览器。把一次改动拆成多个 edit 分步落盘时，「半成品」中间态（语法残缺、声明重复）会被原样推给渲染进程。语法错误叠加星云大集合渲染的内存压力，曾直接 crash 掉 renderer（崩溃日志 `logs\crash-*.log` 里留下 `missing ) after argument list` 等半成品报错）。规避：①小改动尽量一次性写入（先想好完整代码，一次 edit 完成）；②连续多处改动（涉及同一文件多个 edit 才能自洽的），先 `plugin_manager set_plugin 'include:qdrant' false` 禁用插件，改完全部编辑后再启用；③绝不在用户正在拉取数据时重载（会杀掉拉取进度，另见既有教训）。
@@ -144,25 +152,26 @@ export ELECTRON_RUN_AS_NODE=1
 ## 六、安装 / 重载 / 验证流程
 
 1. 改完代码先 `node --check client.js && node --check index.js`（本项目无构建步骤，源码即产物）。
-2. 安装：`plugin_manager` 的 `install_bundle`，spec 为本目录（已装过，日常改动**不需要重装**——profile 里是 link 依赖，指向本工程目录）。
+2. 安装：`plugin_manager` 的 `install_bundle`，spec 为本目录。**先确认 profile 里装的是哪种形态**：`grep '"@setsunayang/dsh-qdrant"' ~/.dsh/profiles/desktop/package.json` —— 若是 `"link:..."`（软链指向本工程目录），**日常改动不需要重装**，只要走第 3 步重载即可；若是 `"^0.4.x"`（registry 快照，B37），**工作区里改什么都不生效**，必须先 `remove_bundle` 再 `install_bundle`（spec = 本工程目录）恢复 link。**当前（2026-12-11）profile 是 `^0.4.8` 快照**，`node_modules/@setsunayang/dsh-qdrant` 是真实目录、JS 源码与工作区逐字节相同——也就是「GUI 里跑的就是 0.4.8 发布版」，本地改动必须先恢复 link 才看得见。
 3. 重载：`plugin_manager` `set_plugin`，`target: 'include:qdrant'`，先 `false` 再 `true`，看到 `application: "applied"` 无 warning 即成功；然后让用户刷新 DSH 窗口。
-4. 验证挂载：`plugin_manager` `list_plugins` 翻到 `include:qdrant`（moduleName `@setsunayang/dsh-qdrant`，fiberPhase `active`）；profile `package.json` 里有 `"@setsunayang/dsh-qdrant": "link:..."`。改名后安装需重启 DSH 应用（package-moved 变更），且 profile 里可能残留旧名 `dsh-qdrant` 的 link 依赖与 `node_modules/dsh-qdrant` 链接——两者指向同一目录，无害但应清理。
+4. 验证挂载：`plugin_manager` `list_plugins` 翻到 `include:qdrant`（moduleName `@setsunayang/dsh-qdrant`，fiberPhase `active`）；profile `package.json` 里应有 `"@setsunayang/dsh-qdrant": "link:..."`（或版本号，若走的是 npm 安装）。改名后安装需重启 DSH 应用（package-moved 变更），且 profile 里可能残留旧名 `dsh-qdrant` 的 link 依赖与 `node_modules/dsh-qdrant` 链接——两者指向同一目录，无害但应清理。
 
 ## 七、已知限制
 
+> 面向**用户**的注意事项（部署资源、条数限制、视觉怪象等）写在 `README.md` 的「已知限制」一节；本节只留会影响**改代码**的工程性限制。
+
 - **Qdrant 1.18+ 默认开 CORS**（`service.enable_cors` 默认 true），老版本才需要 `--cors-allow-origin`（1.18 CLI 已无此参数，加了会启动失败）。云服务器若外网不通，先查云厂商安全组，不是系统防火墙。
-- embedding 模型维度必须与目标集合建集合时维度一致（bge-m3 为 1024 维），对不上 Qdrant 报维度错误，插件原样显示。
+- embedding 模型维度必须与目标集合建集合时维度一致（bge-m3 为 1024 维），对不上 Qdrant 报维度错误，插件原样显示——**插件不做任何维度自适应，别去加**。
 - token 在 web 存储层（同 origin 代码可见）；若用户要求更严，可迁移到 Host 侧 bundle config。环境变量兜底不可行（web 客户端读不到宿主 `process.env`，除非做 RPC 桥接），已删除。
-- 服务器资源有限（4 核 / 4G 内存）：embedding 容器用 onnx 引擎 + `--permissive-cors` 部署，模型加载约占 1.5G；更换更大模型前先看内存余量。
-- payload 过滤只对已建索引字段高效；样例列表固定 10 条，无分页。
+- payload 过滤只对已建索引字段高效（性能事实）；样例列表固定 10 条、搜索固定 Top-20，**两者都没有分页**，要做分页得先加 `offset` 参数。
 - 星云视图**不拉向量**（build 20261129-25 起）：scroll 只取点 id（`with_vector: false`），星星坐标来自星系形状采样器，向量一次都没被用到。瓶颈演变：服务端读向量（swap 时慢几十倍）→ 客户端逐块全量 k-means（build 20261129-27 改增量聚类）→ 每帧 ~10 次画布调用的逐星路径绘制（build 20261129-28 改精灵化，每星 2 drawImage + 2 setTransform，n=10240 帧均 4ms）→ 现在剩余瓶颈是**流式期间的画布重绘本身**（新星星出现必然要重画）。一次拉取上限 = 「本次加载数」与「点数配额」取小，超过 50 万会做预检拦截。
 - 星系采样器里**只有 spiral-sa（核球主导盘星系）的坐标能越过相机平面**（bulge=0.9 核球高斯尾巴，实测模长最大 3.6 > DIST 3.2）；投影处已有 depth 夹取兜底（build 20261129-26），但给它新增采样逻辑或调大 bulge 时要记得这一点。
 - 星云的点与形状是**随机种子**（每次加载重掷）映射到形态采样点的：点按 scroll 顺序排列、按形状采样点的顺序落位，所以同一批点在两次加载里位置不同。**注意：星云目前不做「按语义排序 / 用向量聚类」的语义布局**（那套 PCA + 语义排序的实现已随多星系方案一起删掉），文档里不要再这么描述。
 - 星系自转是**差速**的（核快缘慢，`SPIN_PERIOD=240` 秒/圈、`SPIN_DIFF=0.05`）：长时间挂着不动（>1 小时）旋臂会缓慢收紧；相位用增量累加 + dt 钳制，切后台标签页回来不会瞬移。
-- 自转速度设 0 只停旋转，星星的闪烁动画仍在跑（重绘循环常驻），文案已按此措辞。
+- 自转速度设 0 **不是「停在当前角度」而是「回卷到未旋转姿态」**：旋转从不烘焙进坐标（每帧都从 `S.coords` 原坐标 + 桶相位重算，`spin > 0` 才施加），`setSpin(0)` 会置 `prValid = false` 触发重投影，而重投影时 spin 已是 0、不再施加旋转 → 星系瞬间转回初始朝向。星星的闪烁动画仍在跑（重绘循环常驻），界面文案已按「只停旋转」措辞，但视觉上会看到回卷。
 - 星云默认俯视角较低（`pitch=-0.25`），低角度下自转看起来偏"横向摆动"；把视角往上拖一点更明显。
 - **会话提炼的增量位置以「带文本的消息条数」为单位**（localStorage `dsh-qdrant.extractPos`，sessionId → `{count, head}`，B40 起；旧版是裸数字，读的时候按「只有 count 有效」兼容）：`head` 是第 `count-1` 条消息的指纹（`role|text` 折叠空白取前 80 字），读回时先验指纹——会话中间删/插消息会让 count 失效，指纹对不上就回退全量重提炼（点 id 幂等，重提炼不会产生重复数据）。原地编辑**已提取过**的消息本身仍然不会被重新提炼，要重提就清掉该 sessionId 的记录。
-- **幂等写入的前提是「要点逐字相同」**：点 id = UUIDv5(`session-extract:<content>`)，模型两次给出措辞不同的同一件事会写成两个点。这不是 bug，是模型侧去重能力的问题；要硬去重得在客户端做语义聚类，目前没做。
+- **幂等写入的前提是「要点逐字相同」**：点 id = UUIDv5(`session-extract:<content>`)，模型两次给出措辞不同的同一件事会写成两个点。这不是 bug，是模型侧去重能力的问题；要硬去重得在客户端做语义聚类，目前没做。**注意 id 算的是「截断后」的文本**：写入前每条要点先截到 `EXTRACT_POINT_MAX_CHARS = 500`（client.js:904），再拿截断结果算 id —— 两条前 500 字相同的长要点会拿到**同一个点 id**，后写的覆盖先写的，但界面仍按写入条数报「已写入 N 条」（`ok += pending.length`，client.js:4869），集合里实际只剩一条。
 - **跨标签页/多窗口并发无同步**：增量位置存在 localStorage，没有版本号也没有锁。两个 DSH 窗口同时提炼同一会话会各自读到旧位置、重复写入（幂等能挡住逐字相同的点，挡不住措辞差异）。
 - 会话提炼的**失败点列表按 sessionId 存**（模块级 `extractFailedBySession`，LRU 上限 20 个会话）：切页签、逛别的会话都不会丢，回到该会话挂载时自动取回。它只在内存里，刷新页面就没了——此时反复点「提取会话」会答「没有新消息」，因为位置已经推进；要重来就清掉该 sessionId 的位置记录。
 - 会话提炼**只在本机装了 Host 半（index.js）时可用**：Host 半缺失或装配失败会退回手动面板（把会话文本+提示词拼好交给助手）。`npm` 装的包与本地 link 都含 index.js，所以一般不会遇到；只有手工裁过包的情况才需要这条。
