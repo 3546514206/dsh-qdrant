@@ -617,7 +617,10 @@ window.__ModuleLoader__.load({
 
     const EXTRACT_POS_KEY = 'dsh-qdrant.extractPos'; // sessionId -> extracted message count
     const EXTRACT_SEGMENT_MAX = 48000;               // chars per summarize call
-    const EXTRACT_POINT_MAX = 20;                    // hard cap after merge
+    // Byte budget for one mergePoints call. The Host half rejects inputs above
+    // EXTRACT_HOST_MAX_BYTES (200 000), so batches are packed well below that;
+    // a single point is never split across batches.
+    const MERGE_BATCH_BYTES = 120000;
     // Points per Qdrant upsert. Embedding is per point (unavoidable), but the
     // PUT body takes an array, so batching turns 20 round-trips into a few.
     const EXTRACT_WRITE_BATCH = 10;
@@ -654,7 +657,7 @@ window.__ModuleLoader__.load({
     // sends, so a user without the Host half can paste both blocks into the
     // chat and still get usable points.
     const EXTRACT_PROMPT = '请阅读下面的会话文本，提炼出值得长期记住的信息要点。'
-      + '每条要点一行，脱离对话上下文也能独立理解，不超过 20 条；只输出要点，不要解释。';
+      + '每条要点一行，脱离对话上下文也能独立理解；只输出要点，不要解释。';
     // Fixed UUIDv5 namespace for point ids. The bytes are arbitrary but must
     // NEVER change: a new namespace re-mints every id and silently breaks the
     // idempotency promise (same content -> same point).
@@ -891,7 +894,7 @@ window.__ModuleLoader__.load({
         .toLowerCase();
     }
 
-    function dedupePoints(points, limit) {
+    function dedupePoints(points) {
       const seen = new Set();
       const out = [];
       for (let i = 0; i < points.length; i++) {
@@ -904,9 +907,91 @@ window.__ModuleLoader__.load({
         if (text.length > EXTRACT_POINT_MAX_CHARS) text = text.slice(0, EXTRACT_POINT_MAX_CHARS).trim();
         if (text === '') continue;
         out.push(text);
-        if (out.length >= limit) break;
       }
       return out;
+    }
+
+    // Exact (trimmed) dedupe before any model call: identical lines buy nothing
+    // from the merge prompt, so they are dropped before the bytes are counted.
+    function exactUniquePoints(points) {
+      const seen = new Set();
+      const out = [];
+      for (let i = 0; i < points.length; i++) {
+        const text = String(points[i]).trim();
+        if (text === '' || seen.has(text)) continue;
+        seen.add(text);
+        out.push(text);
+      }
+      return out;
+    }
+
+    // Pack points, in order, into groups whose '\n'-joined UTF-8 size stays
+    // under MERGE_BATCH_BYTES. A point is never cut in half; a single point
+    // larger than the budget keeps a group of its own.
+    function packMergeBatches(points) {
+      const groups = [];
+      let current = [];
+      let bytes = 0;
+      for (let i = 0; i < points.length; i++) {
+        const line = String(points[i]);
+        if (line.trim() === '') continue;
+        let size = utf8Bytes(line).length + (current.length > 0 ? 1 : 0);
+        if (current.length > 0 && bytes + size > MERGE_BATCH_BYTES) {
+          groups.push({ text: current.join('\n'), points: current });
+          current = [];
+          bytes = 0;
+          size = utf8Bytes(line).length;
+        }
+        current.push(line);
+        bytes += size;
+      }
+      if (current.length > 0) groups.push({ text: current.join('\n'), points: current });
+      return groups;
+    }
+
+    // One merge call for one batch. Returns null when the Host half cannot merge
+    // at all (method missing / not reachable): the caller then keeps the batch's
+    // own points. A real model error is rethrown (BUGLIST B40).
+    async function mergePointsBatch(remote, sessionId, batch) {
+      if (typeof remote.mergePoints !== 'function') return null;
+      try {
+        const answer = unwrapRemote(await remoteCall(() => remote.mergePoints(sessionId, batch.text)));
+        return parsePoints(answer);
+      } catch (e) {
+        if (!isNoRemote(e)) throw e;
+        return null;
+      }
+    }
+
+    // Map-reduce over the batches: merge each group on its own, pack the answers
+    // again, and repeat until one group is left -- that last call is the
+    // authoritative merge. An empty answer is authoritative for its own group
+    // (it contributes nothing) without discarding the other groups.
+    async function mergePointsByBatches(remote, sessionId, candidates) {
+      if (typeof remote.mergePoints !== 'function') return dedupePoints(candidates);
+      let points = exactUniquePoints(candidates);
+      // A pass that does not shrink the input bytes is not converging (e.g.
+      // every group fell back to the client dedupe): stop instead of looping.
+      for (let pass = 0; pass < 8; pass++) {
+        if (points.length === 0) return [];
+        const batches = packMergeBatches(points);
+        if (batches.length <= 1) {
+          if (batches.length === 0) return [];
+          const single = await mergePointsBatch(remote, sessionId, batches[0]);
+          return dedupePoints(single !== null ? single : batches[0].points);
+        }
+        const beforeBytes = points.reduce((n, p) => n + utf8Bytes(p).length, 0);
+        const next = [];
+        for (let i = 0; i < batches.length; i++) {
+          const merged = await mergePointsBatch(remote, sessionId, batches[i]);
+          const list = merged !== null ? merged : dedupePoints(batches[i].points);
+          for (let j = 0; j < list.length; j++) next.push(list[j]);
+        }
+        points = exactUniquePoints(next);
+        if (points.length === 0) break;
+        if (points.reduce((n, p) => n + utf8Bytes(p).length, 0) >= beforeBytes) break;
+      }
+      return dedupePoints(points);
     }
 
     function utf8Bytes(text) {
@@ -1094,7 +1179,7 @@ window.__ModuleLoader__.load({
               xt(t, 'extractDialogModel', { name: data.route }))
             : null,
           h('div', {
-            style: Object.assign({}, cardStyle, { marginTop: 10, overflow: 'auto', minHeight: 0, flex: 1 }),
+            style: Object.assign({}, cardStyle, { marginTop: 10, maxHeight: 320, overflowY: 'auto', minHeight: 0, flex: 1 }),
           },
             data.points.map((point, i) => h('div', {
               key: i,
@@ -1339,8 +1424,8 @@ window.__ModuleLoader__.load({
     // remaining copy of those points: the position had already advanced, so
     // "Extract" answers "nothing new". Keeping the failures per session means
     // each conversation gets its own retry list back, unprompted and intact.
-    // Bounded by construction — at most EXTRACT_POINT_MAX points per session and
-    // only sessions actually extracted in, plus a hard cap on the map itself.
+    // Bounded by construction — one entry per session actually extracted in,
+    // plus a cap on the number of sessions kept (EXTRACT_FAILED_SESSIONS_MAX).
     const extractFailedBySession = {};
     const EXTRACT_FAILED_SESSIONS_MAX = 20;
     function rememberExtractFailures(sessionId, result) {
@@ -4789,34 +4874,16 @@ window.__ModuleLoader__.load({
           }
           let points;
           if (segments.length > 1) {
-            // One merge pass over the candidates keeps the final list coherent;
-            // when it fails (or the Host half lacks it) fall back to the client
-            // dedupe rather than failing a flow whose points already exist.
-            let merged = null;
-            if (typeof remote.mergePoints === 'function') {
-              const mergeInput = candidates.join('\n');
-              // Same Host cap as summarize: check before spending a round-trip
-              // on a request the Host is certain to reject.
-              if (utf8Bytes(mergeInput).length <= EXTRACT_HOST_MAX_BYTES) {
-                try {
-                  merged = parsePoints(unwrapRemote(await remoteCall(() => remote.mergePoints(sessionId, mergeInput))));
-                } catch (e) {
-                  // Only "this piece of the Host half is unusable" degrades to
-                  // the client dedupe. A real model failure stays a failure:
-                  // silently swapping in the un-merged candidates would hide a
-                  // 401 behind a slightly worse list (BUGLIST B40).
-                  if (!isNoRemote(e)) throw e;
-                  merged = null;
-                }
-              }
-            }
-            // An answered merge is authoritative even when it is empty: falling
-            // back to the candidates would resurrect exactly the duplicates the
-            // merge just rejected.
-            points = merged !== null ? merged : candidates;
-            points = dedupePoints(points, EXTRACT_POINT_MAX);
+            // Merging keeps the final list coherent, and the candidates are no
+            // longer capped, so the merge is map-reduced over byte-sized
+            // batches the Host will accept. An answered merge is authoritative
+            // even when it is empty: falling back to the raw candidates would
+            // resurrect exactly the duplicates the merge just rejected. Without
+            // a usable Host merge a batch keeps its own points, de-duplicated
+            // client-side; a real model failure stays a failure (BUGLIST B40).
+            points = await mergePointsByBatches(remote, sessionId, candidates);
           } else {
-            points = dedupePoints(candidates, EXTRACT_POINT_MAX);
+            points = dedupePoints(candidates);
           }
           if (points.length === 0) { uExtract({ error: t('extractEmpty') }); return; }
           uExtract({

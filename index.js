@@ -6,8 +6,8 @@
  * remote methods (all positional string params, plain multiline string returns):
  *   ping()                             -> 'pong'
  *   route(sessionId)                   -> '<provider>/<model>' the next extraction would use
- *   summarize(sessionId, text)         -> one point per line, at most 10 lines
- *   mergePoints(sessionId, candidates) -> one point per line, at most 20 lines
+ *   summarize(sessionId, text)         -> one point per line, no line-count cap
+ *   mergePoints(sessionId, candidates) -> one point per line, no line-count cap
  *
  * The two data methods take a trailing `signal` parameter, which the Gateway
  * injects as the cancellation signal (it is not a business argument, so the
@@ -61,8 +61,13 @@ const NAMESPACE = 'qdrantExtract'
 
 /** End-to-end deadline for one auxiliary LLM call (session-title-llm precedent). */
 const CALL_TIMEOUT_MS = 60_000
-/** Output token cap for the auxiliary call; 20 short lines fit comfortably. */
-const MAX_OUTPUT_TOKENS = 2048
+/**
+ * Transport budget for one auxiliary call, NOT a content cap. How many points
+ * come back is decided by the conversation itself; this only bounds what a
+ * single response can carry, and a long session is chunked by the client
+ * (which then calls mergePoints on the collected candidates).
+ */
+const MAX_OUTPUT_TOKENS = 8192
 /**
  * Hard input guard, independent of the client-side 48 000-char chunking.
  * Counted in UTF-8 bytes like the official guard
@@ -71,22 +76,22 @@ const MAX_OUTPUT_TOKENS = 2048
  * rejecting pathological input before it reaches the model.
  */
 const MAX_INPUT_BYTES = 200_000
-const MAX_SUMMARY_POINTS = 10
-const MAX_MERGED_POINTS = 20
 
 /** Client-visible error when no model route can be captured from the session. */
 const NO_ROUTE_MESSAGE = '会话没有可用的模型路由，请在对话中先发一条消息再提取'
 
 const SUMMARIZE_SYSTEM =
   '你是会话要点提炼器。从给定的对话片段中提取值得长期记住的信息要点。规则：' +
-  '每行一条，最多 10 条；每条必须脱离上下文可独立理解；' +
+  '每行一条，条数不设上限：对话里实际有多少值得长期记住的独立要点就写多少；' +
+  '不要为凑数编造，也不要把不同主题合并成一条；每条必须脱离上下文可独立理解；' +
   '不要编号，不要 markdown 列表符号，不要解释，不要多余空行；只输出要点本身。' +
   '输出语言必须与待提炼对话本身的语言一致（本提示词的语言不代表对话的语言）。'
 
 const MERGE_SYSTEM =
   '你是会话要点合并器。下面给你多组候选要点，它们可能来自同一对话的不同片段，彼此可能重复。' +
   '把所有候选要点合并去重：语义相同的要点只保留一条措辞最好的。规则：' +
-  '每行一条，最多 20 条；' +
+  '每行一条，条数不设上限：候选里实际有多少独立要点就保留多少；' +
+  '不要丢失任何独立要点，也不要把不同主题合并成一条；' +
   '不要编号，不要 markdown 列表符号，不要解释，不要多余空行；只输出要点本身。' +
   '输出语言与候选要点本身的语言保持一致。'
 
@@ -334,8 +339,9 @@ function readSelectedRoute(ctx, session) {
 /**
  * Classify the terminal finish reason of the assembled stream. Mirrors
  * dsh-session-title-llm/src/index.ts:204-219 (terminalFinish) with one relaxed
- * case: `max-tokens` is accepted because a truncated point list is still
- * usable, while first-prompt title extraction needs a complete title.
+ * case: `max-tokens` is accepted because the complete lines before the cut are
+ * still usable (generatePoints drops the half-written tail line), while
+ * first-prompt title extraction needs a complete title.
  */
 function assertTerminalFinish(finish) {
   if (finish === undefined) throw remoteError('模型响应缺少结束帧', 'qdrant-extract/model-failed')
@@ -353,15 +359,18 @@ function assertTerminalFinish(finish) {
 
 /**
  * Turn raw model output into clean point lines: trim, strip leading list
- * markers (models occasionally add them despite the prompt), drop empties,
- * drop whitespace-insensitive duplicates, and cap the line count.
+ * markers (models occasionally add them despite the prompt), drop empties and
+ * whitespace-insensitive duplicates.
+ *
+ * There is deliberately NO line-count cap here: the number of points is
+ * whatever the conversation actually contains, never a fixed ceiling.
  *
  * The marker stripper covers what models actually emit in the wild: `-`, `*`,
  * `•`, `1.`, `1)`, `1、`, `(1)`, `1．`, `**1.**` and the circled digits `①`-`⑳`.
  * A leading decimal number is NOT a marker (`1.5 倍` keeps its `1`), and the
  * strip is single-shot so a point that legitimately starts with `*` survives.
  */
-function normalizeLlmLines(output, maxLines) {
+function normalizeLlmLines(output) {
   const seen = new Set()
   const lines = []
   for (const raw of output.split(/\r?\n/)) {
@@ -371,7 +380,6 @@ function normalizeLlmLines(output, maxLines) {
     if (seen.has(key)) continue
     seen.add(key)
     lines.push(line)
-    if (lines.length >= maxLines) break
   }
   return lines
 }
@@ -533,7 +541,7 @@ export default class QdrantExtractService {
    * @param sessionId - active conversation id (follows the client's session).
    * @param text - conversation chunk (client chunks at 48 000 characters).
    * @param signal - Gateway-injected cancellation signal (optional).
-   * @returns plain multiline string, one point per line, at most 10 lines.
+   * @returns plain multiline string, one point per line, as many as the chunk yields.
    */
   async summarize(sessionId, text, signal) {
     this.requireAssembly()
@@ -541,7 +549,6 @@ export default class QdrantExtractService {
     const input = requireText('text', text)
     const lines = normalizeLlmLines(
       await this.generatePoints(sessionId, SUMMARIZE_SYSTEM, input, signal),
-      MAX_SUMMARY_POINTS,
     )
     if (lines.length === 0) throw remoteError('模型没有返回有效要点', 'qdrant-extract/empty-output')
     return lines.join('\n')
@@ -555,7 +562,7 @@ export default class QdrantExtractService {
    * @param sessionId - active conversation id.
    * @param candidates - candidate points joined with '\n'.
    * @param signal - Gateway-injected cancellation signal (optional).
-   * @returns plain multiline string, one point per line, at most 20 lines.
+   * @returns plain multiline string, one point per line, as many as survive the merge.
    */
   async mergePoints(sessionId, candidates, signal) {
     this.requireAssembly()
@@ -563,7 +570,6 @@ export default class QdrantExtractService {
     const input = requireText('candidates', candidates)
     const lines = normalizeLlmLines(
       await this.generatePoints(sessionId, MERGE_SYSTEM, input, signal),
-      MAX_MERGED_POINTS,
     )
     if (lines.length === 0) throw remoteError('模型没有返回有效要点', 'qdrant-extract/empty-output')
     return lines.join('\n')
@@ -649,6 +655,15 @@ export default class QdrantExtractService {
       }
       signal.throwIfAborted()
       assertTerminalFinish(finish)
+      // A max-tokens stop usually cuts the stream mid-sentence, so the last
+      // line is a half-written point: drop it rather than store a truncated
+      // thought. If the text already ends on a newline every line is complete,
+      // so nothing is dropped. Every complete line before the cut is kept.
+      if (finish.kind === 'max-tokens' && !/\n\s*$/.test(text)) {
+        const body = text.replace(/\s+$/, '')
+        const cut = body.lastIndexOf('\n')
+        return cut === -1 ? '' : body.slice(0, cut)
+      }
       return text
     } catch (error) {
       // Everything that can go wrong here -- our deadline, the caller closing
