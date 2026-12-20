@@ -145,7 +145,7 @@ dsh-qdrant/
 ├── AGENTS.md           # 给 AI 的项目宪法：硬性约束、实现契约、已知坑
 ├── BUGLIST.md          # 已修复 bug 台账（现象 / 根因 / 修复 / 启发）
 ├── README.md           # 本文件
-├── LICENSE             # MIT
+├── LICENSE             # MITNC-1.0（MIT + NO CLAUDE License）
 ├── locale/zh|en.json   # 仅 meta.title / meta.description / meta.detail
 ├── openspec/           # OpenSpec 规范与变更提案
 ├── icon.svg            # Qdrant 标志（Simple Icons，CC0）
@@ -164,4 +164,4 @@ dsh-qdrant/
 
 ## License
 
-[MIT](LICENSE) © 2026 setsunayang
+[MITNC-1.0](LICENSE)（MIT + NO CLAUDE License）© 2026 setsunayang。对所有人授予 MIT 式许可，**唯独排除 Anthropic, PBC 及其关联方、代理人与爬虫**，并保留文本与数据挖掘权利。它不是 OSI 开源许可，GitHub 会显示为 Other / custom。

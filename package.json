@@ -3,7 +3,7 @@
   "version": "0.4.8",
   "type": "module",
   "description": "Qdrant visual client for DSH: right-sidebar entry, connection settings, and a 3D nebula session view",
-  "license": "MIT",
+  "license": "SEE LICENSE IN LICENSE",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/3546514206/dsh-qdrant.git"
