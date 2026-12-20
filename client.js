@@ -18,7 +18,7 @@ window.__ModuleLoader__.load({
     const BRAND = '#DC244C';
     // Shown in the settings footer so the running code version is checkable
     // without devtools. Bump on every client.js change that ships.
-    const BUILD = '20261206-70';
+    const BUILD = '20261220-78';
     const VERSION = '0.4.8';
     console.log('[dsh-qdrant] client build ' + BUILD + ' (version stamp)');
 
@@ -98,6 +98,26 @@ window.__ModuleLoader__.load({
       filterLabel: 'payload 过滤（格式：字段=值，多个条件用 && 连接，留空不过滤）',
       showVectors: '显示向量',
       hideVectors: '隐藏向量',
+      vectorPrefix: '向量',
+      vectorNameSep: '：',
+      vectorOmitted: '向量已省略',
+      vectorDims: '（{n} 维）',
+      distanceLabel: '距离度量',
+      indexedVectorsLabel: '已建索引',
+      indexedVectorsValue: '{indexed} / {total}（{pct}%）',
+      indexedVectorsLow: '{indexed} / {total} · 数据量较少，暂不建向量索引，不影响搜索',
+      optimizerStatus: '优化器',
+      payloadSchema: 'payload 索引字段',
+      payloadSchemaEmpty: '该集合还没有为 payload 字段建索引。',
+      payloadSchemaPoints: '{n} 个点',
+      payloadIndexType: '索引类型',
+      payloadIndexCreate: '建索引',
+      payloadIndexBusy: '处理中…',
+      payloadIndexFieldPlaceholder: 'payload 字段名',
+      payloadIndexDelete: '删除',
+      payloadIndexConfirmDelete: '确认删除？',
+      payloadIndexCreated: '已为 {field} 创建索引',
+      payloadIndexDeleted: '已删除 {field} 的索引',
       createTitle: '新建集合',
       newNameLabel: '集合名',
       newDimLabel: '向量维度',
@@ -176,6 +196,14 @@ window.__ModuleLoader__.load({
       extractFallbackBody: '下面是本次要提炼的会话内容和提示词。把它们复制到对话里，让助手按提示词给出要点；要点拿到后可以直接让助手写进这个集合。',
       extractFallbackPromptLabel: '提示词',
       extractFallbackTextLabel: '会话内容',
+      qdrantCommandLabel: '/Qdrant 搜索',
+      qdrantCommandDesc: '用当前集合和 Embedding 配置搜索 Qdrant',
+      qdrantCommandPrompt: '输入要搜索的内容',
+      qdrantCommandNoCollection: '请先在星云视图选择一个集合。',
+      qdrantCommandNoResults: '没有找到匹配结果。',
+      qdrantCommandResult: 'Qdrant 搜索（{name}）',
+      qdrantBubbleTitle: 'Qdrant 搜索结果',
+      qdrantBubbleQuoteLabel: 'Qdrant 检索结果',
     };
     const en = {
       tabTitle: 'Qdrant',
@@ -252,6 +280,26 @@ window.__ModuleLoader__.load({
       filterLabel: 'Payload filter (key=value, join multiple with &&, empty = no filter)',
       showVectors: 'Show vectors',
       hideVectors: 'Hide vectors',
+      vectorPrefix: 'vector',
+      vectorNameSep: ': ',
+      vectorOmitted: 'Vector omitted',
+      vectorDims: ' ({n} dims)',
+      distanceLabel: 'Distance',
+      indexedVectorsLabel: 'Indexed vectors',
+      indexedVectorsValue: '{indexed} / {total} ({pct}%)',
+      indexedVectorsLow: '{indexed} / {total} · Not enough data for a vector index yet; search is unaffected',
+      optimizerStatus: 'Optimizer',
+      payloadSchema: 'Indexed payload fields',
+      payloadSchemaEmpty: 'No payload fields are indexed in this collection yet.',
+      payloadSchemaPoints: '{n} points',
+      payloadIndexType: 'Index type',
+      payloadIndexCreate: 'Create index',
+      payloadIndexBusy: 'Working…',
+      payloadIndexFieldPlaceholder: 'Payload field name',
+      payloadIndexDelete: 'Delete',
+      payloadIndexConfirmDelete: 'Confirm delete?',
+      payloadIndexCreated: 'Index created for {field}',
+      payloadIndexDeleted: 'Index removed for {field}',
       createTitle: 'Create collection',
       newNameLabel: 'Collection name',
       newDimLabel: 'Vector dimension',
@@ -330,6 +378,14 @@ window.__ModuleLoader__.load({
       extractFallbackBody: 'Below is the session text and the prompt for this extraction. Paste both into the chat and let the assistant produce the points; you can then ask the assistant to write them into this collection.',
       extractFallbackPromptLabel: 'Prompt',
       extractFallbackTextLabel: 'Session text',
+      qdrantCommandLabel: 'Qdrant search',
+      qdrantCommandDesc: 'Search Qdrant with the current collection and embedding settings',
+      qdrantCommandPrompt: 'Enter text to search',
+      qdrantCommandNoCollection: 'Select a collection in the nebula view first.',
+      qdrantCommandNoResults: 'No matching results.',
+      qdrantCommandResult: 'Qdrant search ({name})',
+      qdrantBubbleTitle: 'Qdrant search results',
+      qdrantBubbleQuoteLabel: 'Qdrant result',
     };
 
     // ---------------------------------------------------------------- config
@@ -1265,16 +1321,221 @@ window.__ModuleLoader__.load({
     }
 
     async function searchPoints(config, name, vector, filter) {
-      const payload = { vector, limit: 10, with_payload: true };
+      const payload = { vector, limit: 20, with_payload: true };
       if (filter) payload.filter = filter;
       const result = await apiPost(config, '/collections/' + encodeURIComponent(name) + '/points/search', payload);
       return result || [];
+    }
+    // Slash-search result bubble. The search runs inside an input-trigger
+    // claim (module level) while the popover is a separate overlay slot
+    // component; this store is the only link between them. One bubble at a
+    // time, 20 hits at most; any other user action dismisses it (see below).
+    const slashBubbleSubs = new Set();
+    let slashBubble = null;
+    let slashSearchSeq = 0;
+    function setSlashBubble(next) {
+      slashBubble = next;
+      slashBubbleSubs.forEach((fn) => { try { fn(next); } catch (e) { /* a stale view must not break search */ } });
+    }
+    function dismissSlashBubble(seq) {
+      if (!slashBubble) return;
+      if (seq !== undefined && slashBubble.seq !== seq) return;
+      setSlashBubble(null);
+    }
+    // The retrieved item is its payload's readable text (`content` for the
+    // session-extract collections; the whole payload otherwise). The exact
+    // text is what gets quoted, so what lands in the draft is what will send.
+    function hitPayloadText(hit) {
+      const p = hit && hit.payload;
+      if (p === null || p === undefined) return '';
+      if (typeof p === 'string') return p;
+      if (typeof p === 'object' && typeof p.content === 'string' && p.content.trim()) return p.content;
+      try { return JSON.stringify(p); } catch (e) { return ''; }
+    }
+    function hitScoreText(hit) {
+      return hit && Number.isFinite(Number(hit.score)) ? Number(hit.score).toFixed(4) : '?';
+    }
+    function QdrantSearchBubble({ t, sessionId, inputActions }) {
+      const [bubble, setBubble] = React.useState(slashBubble);
+      const rootRef = React.useRef(null);
+      const mine = bubble && bubble.sessionId === sessionId ? bubble : null;
+      const activeSeq = mine ? mine.seq : null;
+      const seqRef = React.useRef(null);
+      seqRef.current = activeSeq;
+      React.useEffect(() => {
+        const onStore = (next) => setBubble(next);
+        slashBubbleSubs.add(onStore);
+        setBubble(slashBubble);
+        return () => {
+          slashBubbleSubs.delete(onStore);
+          // Leaving the session (or the composer) retires the bubble: coming
+          // back later must not resurrect a result from another time.
+          if (seqRef.current !== null) dismissSlashBubble(seqRef.current);
+        };
+      }, []);
+      // Any other user action closes the bubble: a press, key, wheel, scroll,
+      // window blur or hiding the page. Only events aimed inside the bubble
+      // itself (scrolling its list, choosing a row) keep it open.
+      React.useEffect(() => {
+        if (activeSeq === null) return undefined;
+        const inside = (target) => !!(rootRef.current && target && rootRef.current.contains(target));
+        const onPointerDown = (e) => { if (!inside(e.target)) dismissSlashBubble(activeSeq); };
+        const onKeyDown = (e) => { if (!inside(e.target)) dismissSlashBubble(activeSeq); };
+        const onWheel = (e) => { if (!inside(e.target)) dismissSlashBubble(activeSeq); };
+        const onScroll = (e) => { if (!inside(e.target)) dismissSlashBubble(activeSeq); };
+        const onBlur = () => dismissSlashBubble(activeSeq);
+        const onVisibility = () => { if (document.visibilityState === 'hidden') dismissSlashBubble(activeSeq); };
+        document.addEventListener('pointerdown', onPointerDown, true);
+        document.addEventListener('keydown', onKeyDown, true);
+        document.addEventListener('wheel', onWheel, true);
+        document.addEventListener('scroll', onScroll, true);
+        window.addEventListener('blur', onBlur);
+        document.addEventListener('visibilitychange', onVisibility);
+        return () => {
+          document.removeEventListener('pointerdown', onPointerDown, true);
+          document.removeEventListener('keydown', onKeyDown, true);
+          document.removeEventListener('wheel', onWheel, true);
+          document.removeEventListener('scroll', onScroll, true);
+          window.removeEventListener('blur', onBlur);
+          document.removeEventListener('visibilitychange', onVisibility);
+        };
+      }, [activeSeq]);
+      if (!mine) return null;
+      const choose = (hit) => {
+        const text = hitPayloadText(hit);
+        const idText = hit && hit.id !== undefined && hit.id !== null ? String(hit.id) : '?';
+        const quote = text.trim() ? text : ('#' + idText);
+        const flat = quote.replace(/\s+/g, ' ').trim();
+        const summary = {
+          label: t('qdrantBubbleQuoteLabel'),
+          title: mine.name + ' · #' + idText,
+          detail: t('score') + ': ' + hitScoreText(hit),
+          body: flat.length > 160 ? flat.slice(0, 160) + '…' : flat,
+        };
+        if (!inputActions || typeof inputActions.insertQuote !== 'function') return;
+        // false: the editor refused (locked / submitted) — keep the bubble so
+        // the user can try again once the composer is editable.
+        if (inputActions.insertQuote(quote, summary)) dismissSlashBubble(mine.seq);
+      };
+      const rows = mine.hits.map((hit, i) => {
+        const idText = hit && hit.id !== undefined && hit.id !== null ? String(hit.id) : '?';
+        const shortId = idText.length > 14 ? idText.slice(0, 8) + '…' + idText.slice(-4) : idText;
+        const text = hitPayloadText(hit);
+        return h('button', {
+          key: i + ':' + idText,
+          type: 'button',
+          className: 'dshq-bubble-item',
+          onPointerDown: (e) => e.preventDefault(),
+          onClick: () => choose(hit),
+        },
+          h('span', { className: 'dshq-bubble-text' }, text.trim() ? text : ('#' + idText)),
+          h('span', { className: 'dshq-bubble-meta' },
+            h('span', null, '#' + shortId),
+            h('span', null, t('score') + ' ' + hitScoreText(hit))));
+      });
+      return h('div', {
+        ref: rootRef,
+        className: 'dshq-bubble',
+        role: 'dialog',
+        'aria-label': t('qdrantBubbleTitle'),
+      },
+        h('div', { className: 'dshq-bubble-head' }, t('qdrantCommandResult').replace('{name}', mine.name)),
+        rows.length
+          ? h('div', { className: 'dshq-bubble-list' }, rows)
+          : h('div', { className: 'dshq-bubble-empty' }, t('qdrantCommandNoResults')));
+    }
+    // Slash menu source. A pick lands plain text (`/Qdrant `) instead of
+    // running anything, so Enter on the highlighted row completes the command
+    // and the user keeps typing the query; Enter on the completed line runs the
+    // search through a claim (the draft is consumed, the hits go to the
+    // bubble above). commandUi cannot express this: a contribution's pick
+    // always consumes the token and runs its action immediately.
+    function qdrantSlashSource(t) {
+      const NAME = 'Qdrant';
+      return {
+        trigger: '/',
+        name: 'qdrant',
+        // Ahead of the host command group, so `/Q` highlights this row by
+        // default instead of whatever host command happens to match.
+        order: -1,
+        showGroupTitle: false,
+        async candidates(session, req) {
+          if (!session || !session.sessionId) return [];
+          const query = (req.query || '').trim().toLowerCase();
+          // An empty query leaves the default menu untouched: the row only
+          // shows once the user starts narrowing towards it.
+          if (query === '') return [];
+          const label = t('qdrantCommandLabel');
+          const hit = [NAME, label].some((text) => text.toLowerCase().includes(query));
+          return hit ? [{ name: NAME, label: label, description: t('qdrantCommandDesc') }] : [];
+        },
+        onPick() {
+          return { text: '/' + NAME + ' ' };
+        },
+        async matchEnter(session, line, signal, envelope) {
+          if (!session || !session.sessionId) return undefined;
+          // Attachments would be dropped by a claim that does not accept
+          // them; let such a line travel as an ordinary message instead.
+          if (envelope && envelope.attachments > 0) return undefined;
+          const trimmed = line.trim();
+          const ws = trimmed.search(/\s/);
+          const token = ws === -1 ? trimmed : trimmed.slice(0, ws);
+          if (token.toLowerCase() !== '/' + NAME.toLowerCase()) return undefined;
+          return {
+            claim: {
+              name: NAME,
+              // The typed spelling, not the canonical one: the machine strips
+              // the arguments with this token, so a canonical token would
+              // silently drop them for any other casing.
+              token: token + ' ',
+              submit: (args) => runQdrantSearch(t, args, session.sessionId),
+            },
+          };
+        },
+      };
+    }
+    async function runQdrantSearch(t, args, sessionId) {
+      const query = (args || '').trim();
+      if (query === '') return { kind: 'error', text: t('qdrantCommandPrompt') };
+      const config = readConfig();
+      if (!config.baseUrl.trim()) return { kind: 'error', text: t('notConfiguredTitle') };
+      const name = config.nebulaCollections[0];
+      if (!name) return { kind: 'error', text: t('qdrantCommandNoCollection') };
+      try {
+        const hits = await searchPoints(config, name, await embedText(config, query), null);
+        // Results land in the composer bubble (overlay slot), never in the
+        // conversation area or as a composer notice. No `text` on the success
+        // outcome: the machine only raises a notice when text is present.
+        setSlashBubble({
+          seq: ++slashSearchSeq,
+          sessionId: sessionId,
+          name: name,
+          query: query,
+          hits: Array.isArray(hits) ? hits.slice(0, 20) : [],
+        });
+        return { kind: 'success' };
+      } catch (e) {
+        if (e && e.message === 'NEED_EMB_CONFIG') return { kind: 'error', text: t('searchNeedsEmb') };
+        const error = wrapNetError(e);
+        return { kind: 'error', text: (error && error.message) || String(error) };
+      }
     }
     async function createCollection(config, name, size, distance) {
       return apiPut(config, '/collections/' + encodeURIComponent(name), { vectors: { size, distance } });
     }
     async function deleteCollection(config, name) {
       return apiDelete(config, '/collections/' + encodeURIComponent(name));
+    }
+    // Payload field indexes are managed explicitly by the user (the vector
+    // index is the optimizer's job). wait=true returns once the operation is
+    // applied, so a GET right after already reflects the new payload_schema.
+    const PAYLOAD_INDEX_TYPES = ['keyword', 'integer', 'float', 'bool', 'datetime', 'geo', 'text'];
+    async function createPayloadIndex(config, name, field, type) {
+      return apiPut(config, '/collections/' + encodeURIComponent(name) + '/index?wait=true',
+        { field_name: field, field_schema: type });
+    }
+    async function deletePayloadIndex(config, name, field) {
+      return apiDelete(config, '/collections/' + encodeURIComponent(name) + '/index/' + encodeURIComponent(field) + '?wait=true');
     }
 
     // ------------------------------------------------------- nebula: layout
@@ -1399,6 +1660,7 @@ window.__ModuleLoader__.load({
     const nebulaCache = {
       data: null, name: '', autoStarted: false,
       phase: 'idle', streaming: false, progress: 0, error: null,
+      hits: null, searchError: null,
       // Session-extraction state (openspec nebula-session-extract). It lives
       // here for the same reason the load state does: the flow can outlive the
       // view instance (the model round-trip and the write loop keep running
@@ -1413,6 +1675,11 @@ window.__ModuleLoader__.load({
     // load started on an earlier mount keeps updating the visible view.
     let nebulaNotify = null;
     let nebulaLoadSeq = 0;
+    // Search generation. A new search, any edit of the query (incl. clearing
+    // the box) or a new load increments it; an in-flight runSearch compares
+    // its captured value and drops its late result. Module-level because a
+    // search keeps running across a tab switch / view remount.
+    let nebulaSearchSeq = 0;
     // Connection the CURRENT sky was loaded from (module-level, like the cloud
     // itself). A load replaces it on every run; reloadAfterWrite compares it
     // against the connection its write went to. Comparing readConfig() instead
@@ -2699,11 +2966,37 @@ window.__ModuleLoader__.load({
         h('div', { style: { display: 'flex', flexDirection: 'column', gap: 8 } }, rows));
     }
 
+    // Vector preview helpers for the sample list. Only the first few components
+    // ever reach the DOM — a 1024-dim vector is never rendered whole. Accepts
+    // both a plain float array and Qdrant's named-vector object ({name: [...]}).
+    const VECTOR_PREVIEW = 8;
+    function shortVectorNumber(n) {
+      if (typeof n !== 'number' || !Number.isFinite(n)) return String(n);
+      return String(Number(n.toFixed(4)));
+    }
+    function vectorLines(vec) {
+      // null = the server sent no vector for this point; otherwise one entry
+      // per vector: name '' for an unnamed vector, else the named-vector key.
+      if (vec === undefined || vec === null) return null;
+      const out = [];
+      const push = (name, v) => {
+        if (!Array.isArray(v)) return;
+        out.push({ name, head: v.slice(0, VECTOR_PREVIEW).map(shortVectorNumber), dim: v.length });
+      };
+      if (Array.isArray(vec)) push('', vec);
+      else if (typeof vec === 'object') Object.keys(vec).forEach((k) => push(k, vec[k]));
+      return out;
+    }
+
     function CollectionDetail({ t, config, name, onBack }) {
       const [detail, setDetail] = React.useState(null);
       const [sample, setSample] = React.useState(null);
       const [error, setError] = React.useState(null);
       const [withVector, setWithVector] = React.useState(false);
+      const [sampleWithVectors, setSampleWithVectors] = React.useState(false);
+      const [vectorBusy, setVectorBusy] = React.useState(false);
+      const [vectorError, setVectorError] = React.useState(null);
+      const sampleSeq = React.useRef(0);
       const [filterText, setFilterText] = React.useState('');
       const [appliedFilter, setAppliedFilter] = React.useState(null);
       const [filterError, setFilterError] = React.useState(null);
@@ -2713,6 +3006,12 @@ window.__ModuleLoader__.load({
       const [searchError, setSearchError] = React.useState(null);
       const [embWizardOpen, setEmbWizardOpen] = React.useState(false);
       const [deleteArmed, setDeleteArmed] = React.useState(false);
+      const [indexField, setIndexField] = React.useState('');
+      const [indexType, setIndexType] = React.useState(PAYLOAD_INDEX_TYPES[0]);
+      const [indexBusy, setIndexBusy] = React.useState(false);
+      const [indexError, setIndexError] = React.useState(null);
+      const [indexNotice, setIndexNotice] = React.useState(null);
+      const [indexDeleteArmed, setIndexDeleteArmed] = React.useState(null);
 
       const applyFilter = () => {
         setFilterError(null);
@@ -2725,20 +3024,45 @@ window.__ModuleLoader__.load({
 
       React.useEffect(() => {
         let alive = true;
+        sampleSeq.current += 1;
         setError(null); setDetail(null); setSample(null);
+        setWithVector(false); setSampleWithVectors(false); setVectorBusy(false); setVectorError(null);
         (async () => {
           try {
             const d = await fetchCollectionDetail(config, name);
             if (!alive) return;
             setDetail(d);
             try {
-              const points = await fetchSamplePoints(config, name, withVector, appliedFilter);
+              const points = await fetchSamplePoints(config, name, false, appliedFilter);
               if (alive) setSample(points);
             } catch (e) { if (alive) setSample({ error: e }); }
           } catch (e) { if (alive) setError(wrapNetError(e)); }
         })();
         return () => { alive = false; };
-      }, [config.baseUrl, config.token, name, withVector, appliedFilter]);
+      }, [config.baseUrl, config.token, name, appliedFilter]);
+
+      // 显示/隐藏向量只影响样例的向量行：「隐藏」立即生效、只改本地状态，不重拉数据；
+      // 「显示」在本次已取过向量时直接复用，否则单独取一次带向量的样例。
+      const toggleVectors = async () => {
+        if (vectorBusy) return;
+        setVectorError(null);
+        if (withVector) { setWithVector(false); return; }
+        setWithVector(true);
+        if (sampleWithVectors || !Array.isArray(sample) || sample.length === 0) return;
+        const seq = sampleSeq.current;
+        setVectorBusy(true);
+        try {
+          const points = await fetchSamplePoints(config, name, true, appliedFilter);
+          if (seq !== sampleSeq.current) return;
+          setSample(points); setSampleWithVectors(true);
+        } catch (e) {
+          if (seq !== sampleSeq.current) return;
+          setWithVector(false);
+          setVectorError((e && e.message) || String(e));
+        } finally {
+          if (seq === sampleSeq.current) setVectorBusy(false);
+        }
+      };
 
       const runSearch = async () => {
         if (query.trim() === '' || searching) return;
@@ -2768,11 +3092,62 @@ window.__ModuleLoader__.load({
         }
       };
 
+      // Payload index management (build 20261219-72): wait=true returns once
+      // the operation is applied, so the refetch below already reflects it.
+      const createIndex = async () => {
+        if (indexBusy) return;
+        const field = indexField.trim();
+        if (field === '') return;
+        setIndexBusy(true); setIndexError(null); setIndexNotice(null);
+        try {
+          await createPayloadIndex(config, name, field, indexType);
+          setIndexField(''); setIndexNotice(t('payloadIndexCreated', { field }));
+          setDetail(await fetchCollectionDetail(config, name));
+        } catch (e) {
+          setIndexError(wrapNetError(e));
+        } finally {
+          setIndexBusy(false);
+        }
+      };
+
+      const removeIndex = async (field) => {
+        if (indexBusy) return;
+        if (indexDeleteArmed !== field) { setIndexDeleteArmed(field); return; }
+        setIndexBusy(true); setIndexError(null); setIndexNotice(null);
+        try {
+          await deletePayloadIndex(config, name, field);
+          setIndexDeleteArmed(null); setIndexNotice(t('payloadIndexDeleted', { field }));
+          setDetail(await fetchCollectionDetail(config, name));
+        } catch (e) {
+          setIndexDeleteArmed(null);
+          setIndexError(wrapNetError(e));
+        } finally {
+          setIndexBusy(false);
+        }
+      };
+
       const vcfg = detail && detail.config && detail.config.params && detail.config.params.vectors;
       const dim = vcfg && typeof vcfg.size === 'number' ? vcfg.size
         : (vcfg && typeof vcfg === 'number' ? vcfg : null);
 
       const embReady = config.embUrl.trim() !== '' && config.embModel.trim() !== '';
+
+      // Derived detail stats (build 20261218-71): distance, optimizer state and
+      // vector-index progress read straight off GET /collections/{name}.
+      const distanceText = vcfg && typeof vcfg.distance === 'string' ? vcfg.distance : null;
+      const osRaw = detail && detail.optimizer_status;
+      const osText = osRaw === undefined || osRaw === null ? null
+        : typeof osRaw === 'string' ? osRaw : JSON.stringify(osRaw);
+      const optOk = osText === 'ok';
+      const idxN = Number(detail && detail.indexed_vectors_count);
+      const totalN = Number(detail && detail.points_count);
+      const idxOk = Number.isFinite(idxN) && Number.isFinite(totalN) && totalN > 0;
+      const idxPct = idxOk ? Math.min(100, Math.round((idxN / totalN) * 100)) : null;
+      // 0 indexed with a healthy optimizer just means little data: say so
+      // instead of showing a bare (and misleading) 0%.
+      const idxText = idxOk ? (idxN === 0 && optOk
+        ? t('indexedVectorsLow', { indexed: idxN, total: totalN })
+        : t('indexedVectorsValue', { indexed: idxN, total: totalN, pct: idxPct })) : null;
 
       // The wizard opens on a search attempt, so the standing hint line is
       // not needed here; errors render as plain red text.
@@ -2812,6 +3187,28 @@ window.__ModuleLoader__.load({
         }),
         filterError !== null ? h('div', { style: { fontSize: 12, color: '#d0453c', marginTop: 6 } }, filterError) : null);
 
+      // Vector preview lines (build 20261218-71): first few components only,
+      // monospace, tertiary color — theme-safe and never the whole 1024 floats.
+      const vectorStyle = {
+        marginTop: 4,
+        fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+        fontSize: 11, lineHeight: '16px',
+        color: 'var(--dsw-alias-label-tertiary)',
+        whiteSpace: 'pre-wrap', overflowWrap: 'anywhere',
+      };
+      const vectorNodeList = (vec) => {
+        const lines = vectorLines(vec);
+        if (lines === null) {
+          return [h('div', { key: '?', style: vectorStyle },
+            t('vectorPrefix') + t('vectorNameSep') + ' ' + t('vectorOmitted'))];
+        }
+        return lines.map((vl) => h('div', { key: vl.name === '' ? '?' : vl.name, style: vectorStyle },
+          (vl.name === '' ? t('vectorPrefix') : t('vectorPrefix') + ' ' + vl.name + t('vectorNameSep'))
+          + ' ' + (vl.head === null
+            ? t('vectorOmitted')
+            : vl.head.join(', ') + (vl.dim > VECTOR_PREVIEW ? ' …' : '') + t('vectorDims', { n: vl.dim }))));
+      };
+
       let samplePart;
       if (sample === null) {
         samplePart = h('div', { style: muted }, t('loading'));
@@ -2831,13 +3228,17 @@ window.__ModuleLoader__.load({
         const cards = sample.map((p) => h('div', { key: p.id, style: sampleRowStyle },
           h('span', { style: { color: 'var(--dsw-alias-label-tertiary)', marginRight: 8 } }, String(p.id)),
           h('span', { style: { color: 'var(--dsw-alias-label-secondary)' }, title: p.payload ? JSON.stringify(p.payload, null, 1) : undefined },
-            summarize(p))));
+            summarize(p)),
+          withVector && sampleWithVectors ? vectorNodeList(p.vector) : null));
         samplePart = h('div', null,
           h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between' } },
             h('div', { style: labelStyle }, t('sample')),
             h('div', { style: { display: 'flex', gap: 8 } },
-              h('button', { className: 'dshq-btn', style: buttonStyle, onClick: () => setWithVector((v) => !v) },
-                withVector ? t('hideVectors') : t('showVectors')))),
+              h('button', {
+                className: 'dshq-btn', style: buttonStyle,
+                disabled: vectorBusy, onClick: toggleVectors,
+              }, withVector ? t('hideVectors') : t('showVectors')))),
+          vectorError !== null ? h('div', { style: { fontSize: 12, color: '#d0453c', margin: '6px 0 0' } }, vectorError) : null,
           h('div', {
             style: {
               border: '1px solid var(--dsw-alias-border-l3)',
@@ -2846,6 +3247,72 @@ window.__ModuleLoader__.load({
             },
           }, cards));
       }
+
+      // Payload index panel (build 20261219-72): create + per-row delete.
+      const schemaRows = (() => {
+        const psRaw = detail && detail.payload_schema;
+        const ps = psRaw && typeof psRaw === 'object' && !Array.isArray(psRaw) ? psRaw : null;
+        const fields = ps ? Object.keys(ps).sort() : [];
+        if (fields.length === 0) {
+          return h('div', { style: Object.assign({}, muted, { padding: '6px 0 0' }) }, t('payloadSchemaEmpty'));
+        }
+        return h('div', {
+          style: {
+            border: '1px solid var(--dsw-alias-border-l3)',
+            borderRadius: 'var(--dsw-radius-xl, 8px)', overflow: 'hidden',
+            background: 'var(--dsw-alias-bg-layer-1)',
+          },
+        }, fields.map((f) => {
+          const info = ps[f] && typeof ps[f] === 'object' ? ps[f] : {};
+          const dataType = info.data_type !== undefined && info.data_type !== null ? String(info.data_type) : null;
+          const fieldPts = Number(info.points);
+          return h('div', {
+            key: f,
+            style: {
+              display: 'flex', alignItems: 'center', gap: 10, padding: '7px 10px',
+              fontSize: 12, borderBottom: '1px solid var(--dsw-alias-border-l3)',
+            },
+          },
+            h('span', { style: { fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', color: 'var(--dsw-alias-label-secondary)' } }, f),
+            dataType !== null ? h('span', { style: { color: 'var(--dsw-alias-label-tertiary)' } }, dataType) : null,
+            Number.isFinite(fieldPts) ? h('span', { style: { color: 'var(--dsw-alias-label-tertiary)' } }, t('payloadSchemaPoints', { n: fieldPts })) : null,
+            h('span', { style: { flex: 1 } }),
+            h('button', {
+              className: 'dshq-btn', style: buttonStyle, disabled: indexBusy,
+              onClick: () => removeIndex(f),
+            }, indexDeleteArmed === f ? t('payloadIndexConfirmDelete') : t('payloadIndexDelete')));
+        }));
+      })();
+
+      const indexPart = h('div', {
+        style: {
+          border: '1px solid var(--dsw-alias-border-l3)',
+          borderRadius: 'var(--dsw-radius-xl, 8px)',
+          padding: '10px 12px', marginTop: 14, overflowWrap: 'anywhere',
+        },
+      },
+        h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
+          h('div', { style: labelStyle }, t('payloadSchema')),
+          h('select', {
+            className: 'dshq-field',
+            style: Object.assign({}, inputStyle, { width: 'auto' }),
+            value: indexType, disabled: indexBusy,
+            onChange: (e) => setIndexType(e.target.value),
+          }, PAYLOAD_INDEX_TYPES.map((tp) => h('option', { key: tp, value: tp }, tp))),
+          h('input', {
+            className: 'dshq-field', style: inputStyle, value: indexField,
+            placeholder: t('payloadIndexFieldPlaceholder'), spellCheck: false,
+            disabled: indexBusy,
+            onChange: (e) => setIndexField(e.target.value),
+            onKeyDown: (e) => { if (e.key === 'Enter') createIndex(); },
+          }),
+          h('button', {
+            className: 'dshq-btn', style: buttonStyle, disabled: indexBusy,
+            onClick: () => createIndex(),
+          }, indexBusy ? t('payloadIndexBusy') : t('payloadIndexCreate'))),
+        indexError !== null ? h('div', { style: { fontSize: 12, color: '#d0453c', margin: '6px 0 0' } }, indexError.message || String(indexError)) : null,
+        indexNotice !== null ? h('div', { style: { fontSize: 12, color: '#2e8b46', margin: '6px 0 0' } }, indexNotice) : null,
+        h('div', { style: { marginTop: 8 } }, schemaRows));
 
       return h('div', { style: padSm },
         h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 } },
@@ -2868,7 +3335,13 @@ window.__ModuleLoader__.load({
               h('div', { style: statRow },
                 stat(t('pointsCount'), detail.points_count ?? '?'),
                 dim !== null ? stat(t('vectorDim'), dim) : null,
-                detail.status ? stat(t('status'), detail.status) : null),
+                detail.status ? stat(t('status'), detail.status) : null,
+                distanceText !== null ? stat(t('distanceLabel'), distanceText) : null,
+                idxOk ? stat(t('indexedVectorsLabel'), idxText) : null,
+                osText !== null ? h('div', { style: { fontSize: 12 } },
+                  h('span', { style: { color: 'var(--dsw-alias-label-tertiary)', marginRight: 6 } }, t('optimizerStatus')),
+                  h('span', { style: { color: optOk ? '#2e8b46' : '#d0453c', fontWeight: 600 } }, osText)) : null),
+              indexPart,
               searchPart,
               filterPart,
               samplePart),
@@ -4682,6 +5155,16 @@ window.__ModuleLoader__.load({
         }
       }, [collections, sel, loadCollection]);
 
+      // 清空搜索框（含纯空格）= 退出搜索视图：清掉命中发光与搜索错误。
+      // 任何对输入的修改都使在途搜索失效（晚到的结果不得画回空输入框），
+      // 并把本地的「搜索中…」复位，让用户能马上发起新的搜索。
+      const onQueryChange = (value) => {
+        setQuery(value);
+        nebulaSearchSeq += 1;
+        setSearching(false);
+        if (value.trim() === '') { uHits(null); uSearchError(null); }
+      };
+
       const runSearch = async () => {
         // Searching paints a new glow over the sky: the extraction toast from
         // the previous action would be talking about a different moment.
@@ -4689,9 +5172,16 @@ window.__ModuleLoader__.load({
         if (query.trim() === '' || searching || sel.length === 0) return;
         // No embedding service yet: open the wizard instead of searching.
         if (config.embUrl.trim() === '' || config.embModel.trim() === '') { setEmbWizardOpen(true); return; }
+        // One generation per submit. Reading nebulaLoadSeq here (before the
+        // awaits, not just before the fill) is what detects a reload that
+        // happened while embedding/searching was still in flight.
+        const seq = ++nebulaSearchSeq;
+        const seqAtSearch = nebulaLoadSeq;
+        const stale = () => seq !== nebulaSearchSeq || seqAtSearch !== nebulaLoadSeq;
         setSearching(true); uSearchError(null); uHits(null);
         try {
           const vector = await embedText(config, query);
+          if (stale()) return;
           // Search the selected collection (single-select; the loop stays
           // generic in case a multi-source view comes back).
           const ids = new Set();
@@ -4699,11 +5189,13 @@ window.__ModuleLoader__.load({
           for (const cn of sel) {
             const result = await apiPost(config, '/collections/' + encodeURIComponent(cn) + '/points/search',
               { vector, limit: 20, with_payload: false });
+            if (stale()) return;
             for (const r of (result || [])) {
               const key = String(r.id);
               if (!ids.has(key)) { ids.add(key); rawHits.push(r.id); }
             }
           }
+          if (stale()) return;
           if (ids.size === 0) { uSearchError(t('noResults')); return; }
           // Glow state before any fill (atomic degradation: restored verbatim
           // if the fill below fails).
@@ -4718,19 +5210,20 @@ window.__ModuleLoader__.load({
           // "load" while we were retrieving): the new load owns glow state
           // from then on, so any outcome of this search — success, null, or
           // failure — must be dropped instead of painted onto the new sky
-          // (review rev2-edge minor).
-          const seqAtSearch = nebulaLoadSeq;
+          // (review rev2-edge minor). stale() also covers clearing/editing the
+          // query or starting a newer search while the fill is in flight.
           if (fill) {
             try {
-              finalPoints = await fill(ids, rawHits);
+              finalPoints = await fill(ids, rawHits, stale);
             } catch (e) {
-              if (nebulaLoadSeq !== seqAtSearch) return;
+              if (stale()) return;
               uHits(pre);
               uSearchError(t('fillFail') + ((e && e.message) || String(e)));
               return;
             }
-            if (nebulaLoadSeq !== seqAtSearch) return;
+            if (stale()) return;
           }
+          if (stale()) return;
           const pts = finalPoints || (data && data.points) || [];
           const indexSet = new Set();
           pts.forEach((p, i) => { if (ids.has(String(p.id))) indexSet.add(i); });
@@ -4743,10 +5236,13 @@ window.__ModuleLoader__.load({
           }
           uHits(indexSet);
         } catch (e) {
+          if (stale()) return;
           uSearchError(e && e.message === 'NEED_EMB_CONFIG' ? t('searchNeedsEmb')
             : (e && e.message) || String(e));
         } finally {
-          setSearching(false);
+          // Only the still-current search may drop the spinner: a superseded
+          // run must not clear a newer search's "搜索中…" state.
+          if (seq === nebulaSearchSeq) setSearching(false);
         }
       };
 
@@ -5306,7 +5802,7 @@ window.__ModuleLoader__.load({
           className: 'dshq-field',
           style: Object.assign({}, inputStyle, { width: 240, padding: '5px 8px', fontSize: 12 }),
           value: query, placeholder: t('searchPlaceholder'), spellCheck: false,
-          onChange: (e) => setQuery(e.target.value),
+          onChange: (e) => onQueryChange(e.target.value),
           onKeyDown: (e) => { if (e.key === 'Enter') runSearch(); },
         }),
         h('button', {
@@ -5509,7 +6005,7 @@ window.__ModuleLoader__.load({
       // is reached through the connection RPC), and every entry here is an
       // activation gate -- a missing service would leave the whole plugin
       // inactive, so we only declare what is actually used.
-      inject: ['slots', 'locale', 'sidebarRight', 'sidebarRightTabs', 'sessions', 'uiConversation', 'connection'],
+      inject: ['slots', 'locale', 'sidebarRight', 'sidebarRightTabs', 'sessions', 'uiConversation', 'connection', 'inputTriggers'],
       apply(ctx) {
         // The extraction flow needs ctx inside a function component, and slot
         // components only ever receive props. Official packages solve this by
@@ -5519,6 +6015,11 @@ window.__ModuleLoader__.load({
         // module-level slot keeps the click-time read explicit and testable.
         moduleCtx = ctx;
         ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'qdrant: dictionaries');
+        ctx.effect(() => {
+          const inputTriggers = ctx.get('inputTriggers');
+          if (!inputTriggers) return undefined;
+          return inputTriggers.registerSource(qdrantSlashSource(ctx.locale.bind(NS)));
+        }, 'qdrant: slash source');
         // Button press feedback: inline styles can't express :hover/:active,
         // so inject one tiny stylesheet for all plugin buttons.
         ctx.effect(() => {
@@ -5551,7 +6052,19 @@ window.__ModuleLoader__.load({
             + '@media (hover:hover){.dshq-field:hover{border-color:var(--dsw-alias-label-caption)}}'
             + '.dshq-field:focus{outline:none;border-color:var(--dsw-alias-state-business-primary)}'
             // Text-ish links (real anchors, fake links, the close ×): gentle dim.
-            + '.dshq-link{transition:opacity .12s ease}.dshq-link:hover{opacity:.72}.dshq-link:active{opacity:.5}';
+            + '.dshq-link{transition:opacity .12s ease}.dshq-link:hover{opacity:.72}.dshq-link:active{opacity:.5}'
+            // Slash-search result bubble: a compact popover above the composer
+            // (same anchor as the host slash menu), never a full-width panel.
+            + '.dshq-bubble{position:absolute;bottom:calc(100% + 8px);left:0;z-index:100;width:min(380px,100%);max-height:min(320px,60vh);box-sizing:border-box;display:flex;flex-direction:column;overflow:hidden;border:1px solid var(--dsw-alias-border-l3);border-radius:var(--dsw-radius-xl);background:var(--dsw-alias-bg-layer-1);box-shadow:var(--dsw-elevation-prominent,0 10px 24px rgba(0,0,0,.16));color:var(--dsw-alias-label-primary)}'
+            + '.dshq-bubble-head{flex:none;padding:8px 12px 6px;font-size:11px;line-height:16px;color:var(--dsw-alias-label-tertiary)}'
+            + '.dshq-bubble-list{min-height:0;overflow-y:auto;display:flex;flex-direction:column;gap:1px;padding:0 4px 4px}'
+            + '.dshq-bubble-item{display:flex;flex-direction:column;gap:3px;width:100%;box-sizing:border-box;padding:7px 8px;border:0;border-radius:var(--dsw-radius-md,8px);background:transparent;cursor:pointer;text-align:left;font:inherit;color:var(--dsw-alias-label-primary)}'
+            + '@media (hover:hover){.dshq-bubble-item:hover{background:var(--dsw-alias-interactive-bg-hover)}}'
+            + '.dshq-bubble-item:active{background:var(--dsw-alias-interactive-bg-active)}'
+            + '.dshq-bubble-item:focus-visible{outline:var(--dsw-focus-ring-width,1px) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:-2px}'
+            + '.dshq-bubble-text{font-size:13px;line-height:19px;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;word-break:break-word}'
+            + '.dshq-bubble-meta{display:flex;justify-content:space-between;gap:8px;font-size:11px;line-height:15px;color:var(--dsw-alias-label-tertiary)}'
+            + '.dshq-bubble-empty{padding:10px 12px;font-size:12px;color:var(--dsw-alias-label-secondary)}';
           document.head.appendChild(st);
           return () => st.remove();
         }, 'qdrant: button feedback css');
@@ -5596,6 +6109,13 @@ window.__ModuleLoader__.load({
           },
           (viewProps) => h(NebulaBoundary, null, h(NebulaView, viewProps)),
         )), 'qdrant: nebula conversation view');
+        // Slash-search result bubble: a session-scope overlay inside the
+        // composer card (the host's own slash menu sits in this same slot).
+        // The session's standard props supply `inputActions.insertQuote`.
+        ctx.effect(() => ctx.slots.inject('conversation.input.overlay', () => ctx.slots.register({
+          name: 'conversation.input.overlay', id: 'qdrant-search-bubble', order: 5, locale: NS,
+          inject: (sid) => ({ sessionId: sid }),
+        }, QdrantSearchBubble)), 'qdrant: slash result bubble');
       },
     };
   },
