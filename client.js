@@ -18,7 +18,7 @@ window.__ModuleLoader__.load({
     const BRAND = '#DC244C';
     // Shown in the settings footer so the running code version is checkable
     // without devtools. Bump on every client.js change that ships.
-    const BUILD = '20261220-78';
+    const BUILD = '20261220-79';
     const VERSION = '0.4.8';
     console.log('[dsh-qdrant] client build ' + BUILD + ' (version stamp)');
 
@@ -3369,17 +3369,27 @@ window.__ModuleLoader__.load({
     function QdrantBody({ t }) {
       const [config, setConfig] = React.useState(readConfig);
       const [selected, setSelected] = React.useState(null);
+      const scrollRef = React.useRef(null);
       React.useEffect(() => {
         const refresh = () => setConfig(readConfig());
         window.addEventListener(STORE_KEY, refresh);
         return () => window.removeEventListener(STORE_KEY, refresh);
       }, []);
-      // The stamp rides in normal flow at the very end, not pinned to the
-      // bottom: the tab body's height is owned by the host, and a
-      // minHeight/flex wrapper would fight it.
+      // The stamp rides in normal flow at the very end of the scroll container,
+      // not pinned to the bottom.
       const stamp = h('div', { style: { padding: '2px 14px 10px' } }, h(BuildStamp, null));
+      // Scroll container (B52): host .tabBody is height:100% + overflow:hidden,
+      // so the plugin root must flex to the pane height and scroll itself.
+      // No position:relative here — the EmbOnboard overlay relies on the host
+      // paneBody as its containing block to cover the whole pane.
+      const scrollRoot = { flex: '1 1 auto', minHeight: 0, minWidth: 0, overflowY: 'auto', overflowX: 'hidden' };
+      // The root div is reused across list ↔ detail, so reset its scroll on view
+      // change: otherwise opening a collection from a scrolled list lands mid-page.
+      React.useEffect(() => {
+        if (scrollRef.current !== null) scrollRef.current.scrollTop = 0;
+      }, [selected]);
       if (!isConfigured(config)) {
-        return h('div', null,
+        return h('div', { style: scrollRoot, ref: scrollRef },
           h('div', { style: pad },
             h('span', { style: iconTile }, h(QdrantIcon, { size: 20, color: BRAND })),
             h('div', { style: { fontSize: 14, fontWeight: 600, color: 'var(--dsw-alias-label-primary)', margin: '12px 0 6px' } }, t('notConfiguredTitle')),
@@ -3388,13 +3398,13 @@ window.__ModuleLoader__.load({
       }
       const badUrl = urlProblem(config);
       if (badUrl !== '') {
-        return h('div', null,
+        return h('div', { style: scrollRoot, ref: scrollRef },
           h('div', { style: pad },
             h('div', { style: { fontSize: 14, fontWeight: 600, color: '#d0453c', margin: '12px 0 6px' } }, badUrl),
             h('div', { style: { fontSize: 13, lineHeight: '20px', color: 'var(--dsw-alias-label-secondary)' } }, t('notConfiguredBody'))),
           stamp);
       }
-      return h('div', null,
+      return h('div', { style: scrollRoot, ref: scrollRef },
         selected !== null
           ? h(CollectionDetail, { t, config, name: selected, onBack: () => setSelected(null) })
           : h(CollectionList, { t, config, onOpen: setSelected }),

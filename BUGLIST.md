@@ -384,3 +384,11 @@
 - **验证**：`node --check client.js && node --check index.js` 通过；新无头回归 `.tmp/slash-bubble-check.mjs` 17/17 通过（claim submit 成功无 text、空结果、截 20、渲染文本/分数/dialog 标签、跨 session 不渲染、insertQuote 精确参数、JSON/#id 兜底、false 保留、长文 summary 160 字、外部事件关闭/内部事件保留、blur/visibility、六个监听器清理）；旧 `.tmp/rightbar-check.mjs` 44/44 通过。端到端待用户在 GUI 刷新（版本号 build `20261220-78`）后验收：`/Qdrant` 搜索后输入框上方出现气泡，点一条以引用块进入草稿，在气泡外按键/点击/滚动即关闭。
 - **启示**：①**「通知」与「可挑选的结果」是两种交互**——通知只负责告知，结果列表要能承载选择并把选择写回草稿；把一堆结果塞进 notice 等于逼用户手动复制。②**弹窗关闭条件要按「任何其他操作」反向枚举**：只挂 click 会漏键盘、滚轮、失焦；只挂 document click 又会误关自己内部的滚动和选择。③**跨 React 边界的桥要带 seq 与归属**：机器侧 submit 拿不到 setter，用模块级 store + 订阅；seq 防旧结果串台，sessionId 防切会话后还在。
 - **验收**：2026-12-20 用户在 GUI 实测 `/Qdrant` 搜索 → 结果气泡 → 点选引用进草稿 → 发送通过。
+
+### B52 · 右侧栏内容超出面板高度时没有滚动条，集合详情样例看不全（2026-12-20，build 20261220-79）
+- **现象**：右侧栏「Qdrant」页签打开集合详情，内容比面板高时被直接裁剪，右侧不出现滚动条；样例前 10 条只能看到约 5 条，看不到也滚不到。
+- **根因**：宿主把页签内容渲染在 `div.tabBody` 里，其 CSS 为 `display:flex; flex-direction:column; height:100%; min-height:0; min-width:0; overflow:hidden`，外层 dockkit `.paneBody` 是 `position:relative; flex:1 1 auto; min-height:0; overflow:auto`。因为 `.tabBody` 是 `height:100%` 加 `overflow:hidden`，插件根节点永远不会在 `.paneBody` 里溢出，宿主也就不出滚动条；而 `QdrantBody` 的根节点是裸的 `h('div', null, …)`，没有高度 / flex / overflow 约束，内容超出后直接被裁掉。
+- **修复**（只改 client.js）：`QdrantBody` 三个 return 分支的根节点统一改为 `h('div', { style: scrollRoot }, …)`，`scrollRoot = { flex: '1 1 auto', minHeight: 0, minWidth: 0, overflowY: 'auto', overflowX: 'hidden' }`，让插件根节点自己成为滚动容器；子节点与顺序原样不动（`stamp` 仍在正常流末尾）。根节点挂 `ref`，`selected` 变化（列表 ↔ 详情切换）时把 `scrollTop` 归零——根 div 在两个视图间复用，不归零会从滚到一半的列表进入详情时落在页面中间。**不加 `position: 'relative'`**（`QdrantBody` 根与 `CollectionDetail` 根都不加）：`EmbOnboard` 遮罩是 `position:absolute; inset:0`，以宿主 `.paneBody` 为包含块才能盖住整个面板，一旦根节点变成定位元素，遮罩就只会盖住内容自身的高度。
+- **验证**：`node --check client.js` 通过；`.tmp/rightbar-check.mjs` 44/44 通过、`.tmp/slash-bubble-check.mjs` 17/17 通过。端到端待用户在 GUI 刷新（build `20261220-79`）后验收：集合详情内容超高时右侧出现滚动条，样例 10 条可滚到底。
+- **启示**：**页签内容的高度由宿主的 `.tabBody` 封顶，插件必须自己成为滚动容器**——`.tabBody` 的 `overflow:hidden` 让宿主外层永远看不到溢出，指望宿主出滚动条是不可能的；反过来给根节点加定位又会改变绝对定位子元素的包含块，改布局前先确认遮罩类元素依赖的是哪一层。
+- **验收**：2026-12-20 用户在 GUI 实测通过（build `20261220-79`）。
