@@ -18,7 +18,7 @@ window.__ModuleLoader__.load({
     const BRAND = '#DC244C';
     // Shown in the settings footer so the running code version is checkable
     // without devtools. Bump on every client.js change that ships.
-    const BUILD = '20261220-79';
+    const BUILD = '20261220-80';
     const VERSION = '0.4.8';
     console.log('[dsh-qdrant] client build ' + BUILD + ' (version stamp)');
 
@@ -74,6 +74,8 @@ window.__ModuleLoader__.load({
       status: '状态',
       sample: '样例数据（前 10 条）',
       noSample: '该集合暂无数据。',
+      sampleNoText: '（无文本字段）',
+      sampleMoreFields: '另 {n} 个字段',
       payload: 'payload',
       openDetail: '查看详情',
       embTitle: 'Embedding 服务（向量搜索用，可选）',
@@ -256,6 +258,8 @@ window.__ModuleLoader__.load({
       status: 'Status',
       sample: 'Sample (first 10 points)',
       noSample: 'This collection has no points yet.',
+      sampleNoText: '(no text field)',
+      sampleMoreFields: '{n} more fields',
       payload: 'payload',
       openDetail: 'Open',
       embTitle: 'Embedding service (for vector search, optional)',
@@ -3217,19 +3221,67 @@ window.__ModuleLoader__.load({
       } else if (sample.length === 0) {
         samplePart = h('div', { style: muted }, t('noSample'));
       } else {
-        const summarize = (p) => {
-          const text = p.payload === undefined || p.payload === null ? '' : JSON.stringify(p.payload);
-          return text.length > 160 ? text.slice(0, 160) + '…' : text;
+        // Structured sample card (build 20261220-80): UUID on its own muted
+        // line, body text from the payload's text field with real line breaks
+        // (no JSON shell or escapes), other fields collapsed into small tags.
+        // content first, then text — same precedence as hitPayloadText, and
+        // textKey below must stay in sync so the body field never also shows
+        // up as a tag.
+        const textOf = (payload) => {
+          if (payload === null || payload === undefined) return '';
+          if (typeof payload === 'string') return payload;
+          if (typeof payload === 'object' && typeof payload.content === 'string') return payload.content;
+          if (typeof payload === 'object' && typeof payload.text === 'string') return payload.text;
+          return '';
         };
+        const stringTag = (v) => (typeof v === 'string' ? v : (typeof v === 'number' || typeof v === 'boolean' ? String(v) : null));
         const sampleRowStyle = {
-          padding: '8px 12px', fontSize: 12, lineHeight: '18px',
+          padding: '10px 12px', fontSize: 12, lineHeight: '18px',
           borderBottom: '1px solid var(--dsw-alias-border-l3)', overflowWrap: 'anywhere',
         };
-        const cards = sample.map((p) => h('div', { key: p.id, style: sampleRowStyle },
-          h('span', { style: { color: 'var(--dsw-alias-label-tertiary)', marginRight: 8 } }, String(p.id)),
-          h('span', { style: { color: 'var(--dsw-alias-label-secondary)' }, title: p.payload ? JSON.stringify(p.payload, null, 1) : undefined },
-            summarize(p)),
-          withVector && sampleWithVectors ? vectorNodeList(p.vector) : null));
+        const sampleIdStyle = {
+          fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+          fontSize: 11, lineHeight: '16px', color: 'var(--dsw-alias-label-tertiary)',
+          marginBottom: 4, userSelect: 'text',
+        };
+        const sampleBodyStyle = {
+          color: 'var(--dsw-alias-label-primary)',
+          whiteSpace: 'pre-wrap',
+          display: '-webkit-box', WebkitLineClamp: 3, WebkitBoxOrient: 'vertical', overflow: 'hidden',
+        };
+        const tagStyle = {
+          display: 'inline-block', padding: '0 6px', marginRight: 6, marginTop: 6,
+          fontSize: 11, lineHeight: '16px', borderRadius: 4,
+          color: 'var(--dsw-alias-label-secondary)',
+          background: 'var(--dsw-alias-interactive-bg-hover)',
+          maxWidth: '100%',
+        };
+        const cards = sample.map((p) => {
+          const pl = p.payload;
+          const text = textOf(pl);
+          const textKey = typeof pl === 'object' && pl !== null && typeof pl.content === 'string' ? 'content'
+            : (typeof pl === 'object' && pl !== null && typeof pl.text === 'string' ? 'text' : null);
+          const tags = typeof pl === 'object' && pl !== null
+            ? Object.keys(pl).filter((k) => k !== textKey).sort()
+            : [];
+          const shownTags = tags.slice(0, 6);
+          const more = tags.length - shownTags.length;
+          const tagLabel = (k) => {
+            const v = stringTag(pl[k]);
+            return k + ': ' + (v === null ? '…' : v);
+          };
+          const body = text !== ''
+            ? h('div', { style: sampleBodyStyle, title: text }, text)
+            : h('div', { style: Object.assign({}, muted, { whiteSpace: 'pre-wrap' }) },
+              typeof pl === 'object' && pl !== null ? t('sampleNoText') : (pl === null || pl === undefined ? '' : String(pl)));
+          return h('div', { key: p.id, style: sampleRowStyle },
+            h('div', { style: sampleIdStyle }, String(p.id)),
+            body,
+            shownTags.length > 0 ? h('div', { style: { marginTop: 2 } },
+              shownTags.map((k) => h('span', { key: k, style: tagStyle, title: k + ': ' + JSON.stringify(pl[k]) }, tagLabel(k))),
+              more > 0 ? h('span', { style: tagStyle }, t('sampleMoreFields', { n: more })) : null) : null,
+            withVector && sampleWithVectors ? vectorNodeList(p.vector) : null);
+        });
         samplePart = h('div', null,
           h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between' } },
             h('div', { style: labelStyle }, t('sample')),

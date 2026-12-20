@@ -392,3 +392,11 @@
 - **验证**：`node --check client.js` 通过；`.tmp/rightbar-check.mjs` 44/44 通过、`.tmp/slash-bubble-check.mjs` 17/17 通过。端到端待用户在 GUI 刷新（build `20261220-79`）后验收：集合详情内容超高时右侧出现滚动条，样例 10 条可滚到底。
 - **启示**：**页签内容的高度由宿主的 `.tabBody` 封顶，插件必须自己成为滚动容器**——`.tabBody` 的 `overflow:hidden` 让宿主外层永远看不到溢出，指望宿主出滚动条是不可能的；反过来给根节点加定位又会改变绝对定位子元素的包含块，改布局前先确认遮罩类元素依赖的是哪一层。
 - **验收**：2026-12-20 用户在 GUI 实测通过（build `20261220-79`）。
+
+### B53 · 集合详情样例数据展示潦草：JSON 原文挤一行，转义符裸露（2026-12-20，build 20261220-80）
+- **现象**：样例每条是「UUID + JSON.stringify(payload) 截 160 字符」挤一行，`"content":"`、`\n` 等转义符直接露出，正文不可读。
+- **根因**：旧渲染直接把 payload 序列化成一行文本，没有按字段结构拆分。
+- **修复**（只改 client.js）：样例行改为结构化卡片——①UUID 独占一行（等宽小字、tertiary 色）；②正文取 payload 的 `content`（优先）或 `text` 字段，`whiteSpace: 'pre-wrap'` 真实换行，`-webkit-line-clamp: 3` 截断（悬停 title 看全文）；③其余字段折叠成小标签（`key: value`，最多 6 个，超出显示「另 N 个字段」）。payload 是字符串原样显示；数组按索引出标签；无文本字段显示 `sampleNoText` 文案。zh/en 各加 `sampleNoText`、`sampleMoreFields` 两条文案。
+- **审查修掉的坑**：`textOf` 与 `textKey` 的字段优先级必须一致（曾一个先 `text` 一个先 `content`，两字段并存时正文与标签会重复/错位）——统一为 content 优先，与 `hitPayloadText` 一致；`WebkitLineClamp` 在宿主 React（19.3.1）的 unitlessNumbers 集合里，数值 3 不会带 `px`；旧 `summarize` 函数成为孤儿代码，删除。
+- **验证**：`node --check client.js` 通过；`.tmp/rightbar-check.mjs` 44/44、`.tmp/slash-bubble-check.mjs` 17/17 通过。2026-12-20 用户在 GUI 实测认可（build `20261220-80`）。
+- **启示**：**同一份数据在多处出现时，抽取逻辑只能有一份且优先级一致**——正文取哪个字段、标签排除哪个字段是同一件事的两面，写成两处就必然漂移；新写内联样式用到 `-webkit-` 前缀数值属性时，先确认宿主 React 的 unitless 集合，否则数值会被补 `px` 导致样式静默失效。
