@@ -284,7 +284,7 @@ npm publish --dry-run --registry=https://registry.npmjs.org | grep "Publishing t
 npm view @setsunayang/dsh-qdrant dist-tags --registry=https://registry.npmjs.org
 ```
 
-期望看到 `{ latest: '0.4.8' }`。
+期望看到 `{ latest: '0.4.9' }`。
 
 官方源自身有一两分钟的复制延迟，刚 publish 完可能还是旧版本，等一会儿再查。**别用裸 `npm view` 去判断**——镜像还要再同步一轮，它显示旧版本不代表你没发上去。版本列表：
 
@@ -297,8 +297,8 @@ npm view @setsunayang/dsh-qdrant versions --registry=https://registry.npmjs.org
 npm 上有了，Git 仓库也要对上，否则从 commit 历史里看不出哪个 commit 对应哪个发布版本：
 
 ```bash
-git tag v0.4.8
-git push origin v0.4.8
+git tag v0.4.9
+git push origin v0.4.9
 git push origin main
 ```
 

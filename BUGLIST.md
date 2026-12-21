@@ -400,3 +400,24 @@
 - **审查修掉的坑**：`textOf` 与 `textKey` 的字段优先级必须一致（曾一个先 `text` 一个先 `content`，两字段并存时正文与标签会重复/错位）——统一为 content 优先，与 `hitPayloadText` 一致；`WebkitLineClamp` 在宿主 React（19.3.1）的 unitlessNumbers 集合里，数值 3 不会带 `px`；旧 `summarize` 函数成为孤儿代码，删除。
 - **验证**：`node --check client.js` 通过；`.tmp/rightbar-check.mjs` 44/44、`.tmp/slash-bubble-check.mjs` 17/17 通过。2026-12-20 用户在 GUI 实测认可（build `20261220-80`）。
 - **启示**：**同一份数据在多处出现时，抽取逻辑只能有一份且优先级一致**——正文取哪个字段、标签排除哪个字段是同一件事的两面，写成两处就必然漂移；新写内联样式用到 `-webkit-` 前缀数值属性时，先确认宿主 React 的 unitless 集合，否则数值会被补 `px` 导致样式静默失效。
+
+### B54 · `/Qdrant` 搜索结果气泡还没选就消失（2026-12-21，build 20261221-90）
+- **现象**：用 `/Qdrant` 搜完，结果气泡刚出现，用户还没点选就自己消失了；点输入框、敲字或滚动对话时也很容易误关。
+- **根因**：B51 把气泡当成会被任意交互打散的临时菜单，在 document 捕获期挂了 `pointerdown / keydown / wheel / scroll`，又在 window 挂了 `blur`、document 挂了 `visibilitychange`：输入框里任意一次按键、点击别处、滚动对话，甚至布局变化或流式消息触发的 scroll，都会把它关掉；同时没有可见的关闭入口。气泡是用户要逐条阅读和挑选的结果列表，非模态面板不该按"任何其他操作"一律关闭。
+- **修复**（只改 client.js）：①关闭条件收敛为显式动作——右上角 ×、Esc、点选一条、发起新的 `/Qdrant` 搜索、离开当前会话卸载 composer；移除上述六个全局监听，只保留 Escape。②新增 `qdrantBubbleClose` 文案与 `.dshq-bubble-close` 按钮（复用主题 token，`onPointerDown preventDefault` 保 composer 焦点）。③`runQdrantSearch` 在参数校验通过、真正发请求前递增 `slashSearchSeq` 并清掉旧气泡；结果和错误返回前都检查代次，晚到的旧搜索不再覆盖新搜索、也不会复活旧结果。`BUILD=20261221-90`。
+- **验证**：`node --check client.js && node --check index.js`、`git diff --check` 通过；`.tmp/slash-bubble-check.mjs` 19/19、`.tmp/rightbar-check.mjs` 44/44 通过（新增：外部点击/打字/滚轮/滚动/失焦/页面隐藏均不关闭、Esc 关闭、× 关闭、监听器清理、新搜索立即清旧气泡、旧请求晚到不覆盖新结果）。
+- **启示**：非模态结果面板的关闭条件要用"用户明确结束"来定义（显式关闭 + 被新动作替代 + 离开容器），不要用"除气泡内部外的任何事件"来反向枚举——事件挂得越广，误关越多；异步结果必须有请求代次，新搜索发起即让旧请求失效。
+
+### B55 · `/Qdrant` 以独立分组挂在 `/` 菜单顶端，不在「指令」清单里（2026-12-21，build 20261221-92）
+- **现象**：在输入框敲 `/`，Qdrant 单独占一行出现在菜单最上端，和下面「添加」「指令」两个分组并列；用户希望它和 `acp` 等其他插件命令一样，出现在默认菜单的「指令」清单里。
+- **根因**：B50 为挡住「补全」这个行为，把命令改成了 inputTriggers 自注册 source；宿主把每个 source 渲染成一个独立分组，我们的 source 没有 section 归属，所以只能是顶端的独立分组。默认菜单里的「指令」分段其实由 commandUi 的 `sectionRows` 生成，只有注册为 commandUi contribution 的命令才会并进「添加 / 指令」两个清单。
+- **修复**（只改 client.js 与 package.json）：①新增 `qdrantCommandContribution` 注册到 commandUi：`name: 'Qdrant'`、`description`、`icon: QdrantIcon`、`available`，action 只负责把 `/Qdrant ` 补回输入框；它不带 label，避免菜单同时显示别名（显示为 `Qdrant`）。②inputTriggers source 的 `candidates` 改为恒空、`onPick` 删除，只保留 `matchEnter` 处理 `/Qdrant <查询>` 的执行；避免同一条命令既在「指令」里又在独立分组里出现两次。③commandUi 的 action 只收到 session，补全所需的 `inputActions` 只存在于 composer overlay：`QdrantSearchBubble` 在挂载时把 `inputActions.captureInsertion()` / `insertText('/Qdrant ', span)` 注册进 `slashCompleters`（按 sessionId），action 调用它的 completer 在消费 token 后的光标处插入；没有 overlay 时退回 `conversation.input.for(scope).setDraft('/Qdrant ' + ...)`。④apply 的 inject 增加 `'commandUi'`，package.json 的 `dsh.client.inject` 加回 `@deepseek-ai/dsh-client-ui-commands`；`BUILD=20261221-92`。
+- **验证**：`node --check client.js && node --check index.js` 通过；`.tmp/slash-bubble-check.mjs` 22/22（含 commandUi contribution 形状、token 消费位置的 span 插入、未知 session 不写入、commandUi 注册与包依赖声明）、`.tmp/rightbar-check.mjs` 44/44 通过；`plugin_manager` 对 `include:qdrant` 先禁后启均 `application: "applied"`，fiberPhase `active`。端到端待 GUI 刷新后验收。
+- **启示**：菜单「在哪里显示」和「回车怎么处理」是两个不同的注册面——行归 commandUi 才能拿到宿主的分组与同列位置，执行带参数的命令仍要 inputTriggers 的 claim；为了让一行补全，曾把整条命令从 commandUi 搬走，代价就是它失去了正式清单的位置。补全 token 的位置不能靠「重写整份草稿」，应在 token 被消费后捕获光标并用带 draftRev 的 `insertText` 写入。
+
+### B56 · `/Qdrant` 排在无图标三方指令之后，带图标的指令被拆开（2026-12-21，build 20261221-93）
+- **现象**：Qdrant 已进入默认菜单的「指令」清单，但排在最末尾，位于 `acp`、`acp-cache`、`timeline`、`find-plugin`、`mnemon` 等无图标命令之后；官方带图标的权限、模型、下载日志和 Qdrant 被无图标命令隔开。
+- **根因**：`commandUi` 空查询走 `sectionRows`，顺序固定为「官方命名行 → 其余主机命令 → commandUi contribution」。`model` 是带官方图标的客户端贡献，`acp` 等是主机命令，Qdrant 是最后注册的客户端贡献；`CommandContribution` 没有 `order` 字段，因此按常规注册无法越过这些主机命令。
+- **修复**（只改 client.js）：新增 `pinQdrantAfterIcons(inputTriggers)`，在 `inputTriggers.live.sources` 中找到 `/` 的 `command` source 并包装其 `candidates`：仅当 `req.query === ''` 时，把返回数组中的 `Qdrant` 行移到它之前最后一个带 `icon` 的行之后（排除 Qdrant 自己的图标）；返回新数组、不改原数组，非空查询原样返回。disposer 恢复原方法，私有结构缺失或异常时保持宿主默认顺序。apply 增加一个 effect 注册该包装。`BUILD=20261221-93`。
+- **验证**：`node --check client.js && node --check index.js`、`git diff --check` 通过；`.tmp/slash-bubble-check.mjs` 23/23（新增排序、非空查询不变、原数组不变、dispose 恢复、服务缺失兜底）、`.tmp/rightbar-check.mjs` 44/44 通过；`plugin_manager` 对 `include:qdrant` 先禁后启均 `application: "applied"`，fiberPhase `active`；端到端待 GUI 刷新后确认。
+- **启示**：当宿主菜单顺序由内部生成逻辑决定、注册 API 又没有排序入口时，可在受控边界内包装其返回数组；菜单高亮与键盘导航读取同一数组，因此单点重排就能保证视觉与操作顺序一致。涉及宿主私有服务的适配层必须有结构守卫、异常兜底和可恢复的 disposer，升级后最差退回默认顺序。

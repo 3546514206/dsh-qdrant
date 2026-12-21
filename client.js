@@ -18,8 +18,8 @@ window.__ModuleLoader__.load({
     const BRAND = '#DC244C';
     // Shown in the settings footer so the running code version is checkable
     // without devtools. Bump on every client.js change that ships.
-    const BUILD = '20261220-80';
-    const VERSION = '0.4.8';
+    const BUILD = '20261221-93';
+    const VERSION = '0.4.9';
     console.log('[dsh-qdrant] client build ' + BUILD + ' (version stamp)');
 
     // ---------------------------------------------------------------- locale
@@ -198,7 +198,6 @@ window.__ModuleLoader__.load({
       extractFallbackBody: '下面是本次要提炼的会话内容和提示词。把它们复制到对话里，让助手按提示词给出要点；要点拿到后可以直接让助手写进这个集合。',
       extractFallbackPromptLabel: '提示词',
       extractFallbackTextLabel: '会话内容',
-      qdrantCommandLabel: '/Qdrant 搜索',
       qdrantCommandDesc: '用当前集合和 Embedding 配置搜索 Qdrant',
       qdrantCommandPrompt: '输入要搜索的内容',
       qdrantCommandNoCollection: '请先在星云视图选择一个集合。',
@@ -206,6 +205,17 @@ window.__ModuleLoader__.load({
       qdrantCommandResult: 'Qdrant 搜索（{name}）',
       qdrantBubbleTitle: 'Qdrant 搜索结果',
       qdrantBubbleQuoteLabel: 'Qdrant 检索结果',
+      qdrantBubbleClose: '关闭检索结果',
+      msgExtractLabel: '提取到 Qdrant',
+      msgExtractNoConnection: '请先在设置中配置 Qdrant 连接',
+      msgExtractNoCollection: '请先在星云视图选择一个集合',
+      msgExtractRunning: '已有提取任务进行中',
+      msgExtractProgressTitle: '正在提取到 {collection}…',
+      msgExtractSuccess: '已写入 {collection}：{count} 条',
+      msgExtractFailure: '写入失败：{message}',
+      msgExtractPartial: '已写入 {count} / {total} 条',
+      msgExtractDismiss: '关闭',
+      msgExtractAriaDisabled: '提取到 Qdrant：{reason}',
     };
     const en = {
       tabTitle: 'Qdrant',
@@ -382,7 +392,6 @@ window.__ModuleLoader__.load({
       extractFallbackBody: 'Below is the session text and the prompt for this extraction. Paste both into the chat and let the assistant produce the points; you can then ask the assistant to write them into this collection.',
       extractFallbackPromptLabel: 'Prompt',
       extractFallbackTextLabel: 'Session text',
-      qdrantCommandLabel: 'Qdrant search',
       qdrantCommandDesc: 'Search Qdrant with the current collection and embedding settings',
       qdrantCommandPrompt: 'Enter text to search',
       qdrantCommandNoCollection: 'Select a collection in the nebula view first.',
@@ -390,6 +399,17 @@ window.__ModuleLoader__.load({
       qdrantCommandResult: 'Qdrant search ({name})',
       qdrantBubbleTitle: 'Qdrant search results',
       qdrantBubbleQuoteLabel: 'Qdrant result',
+      qdrantBubbleClose: 'Close search results',
+      msgExtractLabel: 'Extract to Qdrant',
+      msgExtractNoConnection: 'Configure the Qdrant connection in settings first',
+      msgExtractNoCollection: 'Select a collection in the nebula view first',
+      msgExtractRunning: 'An extraction is already running',
+      msgExtractProgressTitle: 'Extracting to {collection}…',
+      msgExtractSuccess: 'Wrote to {collection}: {count} points',
+      msgExtractFailure: 'Write failed: {message}',
+      msgExtractPartial: 'Wrote {count} / {total} points',
+      msgExtractDismiss: 'Dismiss',
+      msgExtractAriaDisabled: 'Extract to Qdrant: {reason}',
     };
 
     // ---------------------------------------------------------------- config
@@ -708,6 +728,7 @@ window.__ModuleLoader__.load({
     // action, never by a timer.
     const EXTRACT_TOAST_MS = 6000;
     const EXTRACT_TOAST_ERROR_MS = 10000;
+    const MESSAGE_EXTRACT_TOAST_MS = 5000;
     // Role labels are model-facing text, not UI copy: they ride the prompt as
     // written, so they stay out of the locale dictionaries (the reply language
     // follows the session, not the client language).
@@ -832,6 +853,95 @@ window.__ModuleLoader__.load({
     function sessionNodesOf(snapshot) {
       if (!snapshot || !snapshot.legacy || !Array.isArray(snapshot.legacy.nodes)) return null;
       return snapshot.legacy.nodes;
+    }
+
+    // Durable text of ONE message (openspec nebula-message-extract 1.1),
+    // read through the same chat snapshot the session extraction uses — the
+    // legacy timeline nodes carry `messageId` on user / steering and on
+    // assistant final nodes, and `messageTextFor` already excludes
+    // reasoning / tool / image blocks by construction. Returns null when the
+    // message is not (or not yet) a settled text-bearing turn.
+    function collectMessageText(sessionId, messageId) {
+      if (!sessionId || messageId === undefined || messageId === null) return null;
+      const source = sessionChatSource(sessionId);
+      if (source === null) return null;
+      let snapshot;
+      try { snapshot = source.getSnapshot(); } catch (e) { return null; }
+      const nodes = sessionNodesOf(snapshot);
+      if (nodes === null) return null;
+      const parts = [];
+      let role = null;
+      for (let i = 0; i < nodes.length; i++) {
+        const node = nodes[i];
+        if (!node || node.messageId !== messageId) continue;
+        const text = messageTextFor(node);
+        if (text === '') continue;
+        if (role === null) role = node.kind === 'assistant' ? 'assistant' : 'user';
+        parts.push(text);
+      }
+      if (parts.length === 0) return null;
+      return { role: role, text: parts.join('\n') };
+    }
+
+    // Split one message into embedding-sized chunks (openspec
+    // nebula-message-extract 1.2). Greedy window scan with a fixed preference
+    // order: last blank line → last newline → last sentence end (closing
+    // brackets/quotes ride along) → last comma-class break → hard cut, never
+    // through a surrogate pair. Deterministic by construction — the same
+    // text always yields the same chunks, which is what keeps re-extracts
+    // idempotent (point ids hash the chunk text).
+    const MESSAGE_CHUNK_MAX_CHARS = 2000;
+    function splitMessageChunks(text) {
+      const src = typeof text === 'string' ? text.trim() : '';
+      if (src === '') return [];
+      const limit = MESSAGE_CHUNK_MAX_CHARS;
+      const out = [];
+      let start = 0;
+      const n = src.length;
+      while (start < n) {
+        const end = Math.min(start + limit, n);
+        if (end >= n) {
+          const tail = src.slice(start).trim();
+          if (tail !== '') out.push(tail);
+          break;
+        }
+        const win = src.slice(start, end);
+        let cut = -1;
+        let m;
+        const paraRe = /\n[ \t]*\r?\n/g;
+        while ((m = paraRe.exec(win)) !== null) {
+          if (m.index > 0) cut = start + paraRe.lastIndex;
+        }
+        if (cut < 0) {
+          const nl = win.lastIndexOf('\n');
+          if (nl > 0) cut = start + nl + 1;
+        }
+        if (cut < 0) {
+          for (let i = win.length - 1; i >= 0; i--) {
+            if ('。！？!?…'.indexOf(win[i]) >= 0) {
+              let e = i + 1;
+              while (e < win.length && '"\'’”』」）】〉》]'.indexOf(win[e]) >= 0) e++;
+              cut = start + e;
+              break;
+            }
+          }
+        }
+        if (cut < 0) {
+          for (let i = win.length - 1; i >= 0; i--) {
+            if ('，、；,;'.indexOf(win[i]) >= 0) { cut = start + i + 1; break; }
+          }
+        }
+        if (cut < 0 || cut <= start || cut > end) cut = end;
+        if (cut < n) {
+          const a = src.charCodeAt(cut - 1), b = src.charCodeAt(cut);
+          if (a >= 0xD800 && a <= 0xDBFF && b >= 0xDC00 && b <= 0xDFFF) cut -= 1;
+        }
+        if (cut <= start) cut = Math.min(start + 1, n);
+        const chunk = src.slice(start, cut).trim();
+        if (chunk !== '') out.push(chunk);
+        start = cut;
+      }
+      return out;
     }
 
     // Session message count as the extract flow defines it: text-bearing user /
@@ -1089,6 +1199,302 @@ window.__ModuleLoader__.load({
         + '-' + hex.slice(16, 20) + '-' + hex.slice(20, 32);
     }
 
+    // --------------------------------------- message extract (single message)
+    // openspec nebula-message-extract: the action-row icon on a settled
+    // user / assistant message embeds THAT message verbatim into the
+    // collection selected in the nebula view. No Host summarizer, no model
+    // round-trip: the text IS the point (chunked at MESSAGE_CHUNK_MAX_CHARS
+    // when longer). State lives at module level because the button sits
+    // inside the chat virtualization (it unmounts on scroll) while the
+    // progress card sits in the app-level shell.overlay — and a run started
+    // in one chat window must grey the buttons in all of them.
+    const msgExtractSubs = new Set();
+    let msgExtractState = { task: null, wizardOpen: false }; // task: one run, see runMessageExtract
+    let msgExtractSeq = 0;
+    let msgExtractToastTimer = null;
+    function msgExtractNotify() {
+      msgExtractSubs.forEach((fn) => { try { fn(); } catch (e) { /* a stale view must not break the run */ } });
+    }
+    function setMsgExtractState(next) {
+      msgExtractState = next;
+      if (msgExtractToastTimer !== null) { clearTimeout(msgExtractToastTimer); msgExtractToastTimer = null; }
+      if (next.task !== null && next.task.phase === 'success') {
+        // Success auto-dismisses with the same lifetime as the extract toast;
+        // an error card stays until the user closes it or a new run starts.
+        const seq = next.task.seq;
+        msgExtractToastTimer = setTimeout(() => {
+          msgExtractToastTimer = null;
+          if (msgExtractState.task !== null && msgExtractState.task.seq === seq
+            && msgExtractState.task.phase === 'success') {
+            msgExtractState = { task: null, wizardOpen: msgExtractState.wizardOpen };
+            msgExtractNotify();
+          }
+        }, MESSAGE_EXTRACT_TOAST_MS);
+      }
+      msgExtractNotify();
+    }
+    // Collections with a fresh message-extract write that the nebula sky has
+    // not reflected yet. Consumed by NebulaView on mount / selection change —
+    // the view can be unmounted (or showing another session) while the write
+    // happens, so the event alone cannot reach it.
+    const nebulaStale = new Set();
+    function markNebulaStale(baseUrl, name) {
+      if (typeof baseUrl === 'string' && typeof name === 'string' && name !== '') {
+        nebulaStale.add(baseUrl + '|' + name);
+      }
+    }
+    async function runMessageExtract(sessionId, messageId) {
+      const config = readConfig();
+      if (!isConfigured(config)) return;
+      const names = Array.isArray(config.nebulaCollections) ? config.nebulaCollections : [];
+      const collection = typeof names[0] === 'string' ? names[0] : '';
+      if (collection === '') return;
+      if (msgExtractState.task !== null && msgExtractState.task.phase === 'running') return;
+      const snapshot = collectMessageText(sessionId, messageId);
+      if (snapshot === null || snapshot.text.trim() === '') return;
+      if (config.embUrl.trim() === '' || config.embModel.trim() === '') {
+        // Same onboarding path as every other embedding entry point. The
+        // click-time context is module level, so the wizard opens in the
+        // app-level overlay — a chat row may be unmounted by the time the
+        // user clicks (virtualization) and can carry no wizard anyway.
+        setMsgExtractState({ task: null, wizardOpen: true });
+        return;
+      }
+      const chunks = splitMessageChunks(snapshot.text);
+      if (chunks.length === 0) return;
+      const run = {
+        seq: ++msgExtractSeq,
+        sessionId: sessionId,
+        messageId: messageId,
+        baseUrl: config.baseUrl,
+        collection: collection,
+        role: snapshot.role,
+        phase: 'running', done: 0, total: chunks.length, error: null,
+      };
+      setMsgExtractState({ task: run, wizardOpen: false });
+      const timestamp = new Date().toISOString();
+      const broadcast = (delta) => {
+        // Written points reach every surface exactly like a session-extract
+        // write does: sidebar counts (dirty + event) and the nebula sky
+        // (stale mark, consumed after loading or on the next write event).
+        if (delta <= 0) return;
+        markCountsDirty(run.baseUrl, run.collection);
+        markNebulaStale(run.baseUrl, run.collection);
+        notifyDataChanged({
+          kind: 'points-written', collections: [run.collection],
+          baseUrl: run.baseUrl, delta: delta,
+        });
+      };
+      let pending = [];
+      let done = 0;
+      const flush = async () => {
+        if (pending.length === 0) return;
+        const batch = pending;
+        pending = [];
+        await apiPut(config, '/collections/' + encodeURIComponent(run.collection) + '/points?wait=true', { points: batch });
+        done += batch.length;
+        if (msgExtractState.task !== null && msgExtractState.task.seq === run.seq) {
+          setMsgExtractState({ task: Object.assign({}, run, { done: done }), wizardOpen: false });
+        }
+      };
+      try {
+        for (let i = 0; i < chunks.length; i++) {
+          const chunk = chunks[i];
+          const vector = await embedText(config, chunk);
+          pending.push({
+            id: await extractPointId(chunk),
+            vector: vector,
+            payload: {
+              content: chunk,
+              source: 'message-extract',
+              role: run.role,
+              sessionId: run.sessionId,
+              messageId: String(run.messageId),
+              chunkIndex: i + 1,
+              chunkCount: chunks.length,
+              timestamp: timestamp,
+            },
+          });
+          if (pending.length >= EXTRACT_WRITE_BATCH) await flush();
+        }
+        await flush();
+        broadcast(done);
+        setMsgExtractState({ task: Object.assign({}, run, { phase: 'success', done: done }), wizardOpen: false });
+      } catch (e) {
+        // Deliver what already finished before reporting the failure — the
+        // failure must not throw away points the earlier batches embedded.
+        try { await flush(); } catch (flushError) { /* the primary error is the one reported */ }
+        broadcast(done);
+        const message = (e && e.message) || String(e);
+        setMsgExtractState({
+          task: Object.assign({}, run, { phase: 'error', done: done, error: wrapNetError(e).message || message }),
+          wizardOpen: false,
+        });
+      }
+    }
+
+    // Action-row icon (user + assistant rows). Session-scope list slots; the
+    // owner contributes { messageId }, inject contributes { sessionId }.
+    // Renders nothing for rows without durable text (synthetic, empty, or
+    // still streaming). The config store event keeps the disabled reasons
+    // current while the row stays mounted.
+    function QdrantMessageExtractAction({ sessionId, messageId, t }) {
+      const [cfgTick, setCfgTick] = React.useState(0);
+      React.useEffect(() => {
+        const refresh = () => setCfgTick((v) => v + 1);
+        window.addEventListener(STORE_KEY, refresh);
+        return () => window.removeEventListener(STORE_KEY, refresh);
+      }, []);
+      const [, forceTaskTick] = React.useReducer((v) => v + 1, 0);
+      React.useEffect(() => {
+        msgExtractSubs.add(forceTaskTick);
+        return () => { msgExtractSubs.delete(forceTaskTick); };
+      }, []);
+      if (sessionId === undefined || sessionId === null || sessionId === ''
+        || messageId === undefined || messageId === null) return null;
+      const config = readConfig();
+      const snapshot = collectMessageText(sessionId, messageId);
+      if (snapshot === null || snapshot.text.trim() === '') return null;
+      const names = Array.isArray(config.nebulaCollections) ? config.nebulaCollections : [];
+      const collection = typeof names[0] === 'string' ? names[0] : '';
+      const running = msgExtractState.task !== null && msgExtractState.task.phase === 'running';
+      const disabledReason = !isConfigured(config) ? t('msgExtractNoConnection')
+        : collection === '' ? t('msgExtractNoCollection')
+        : running ? t('msgExtractRunning') : null;
+      const ariaLabel = disabledReason !== null
+        ? t('msgExtractAriaDisabled').replace('{reason}', disabledReason)
+        : t('msgExtractLabel');
+      return h('button', {
+        type: 'button',
+        className: 'dshq-msg-extract',
+        'aria-disabled': disabledReason !== null ? true : undefined,
+        title: disabledReason !== null ? disabledReason : t('msgExtractLabel'),
+        'aria-label': ariaLabel,
+        'aria-busy': running || undefined,
+        'data-action-ongoing': running || undefined,
+        onClick: () => {
+          if (disabledReason !== null) return;
+          runMessageExtract(sessionId, messageId);
+        },
+      }, h(QdrantIcon, { size: 16 }));
+    }
+
+    // Progress / result card in the app-level floating layer (shell.overlay):
+    // visible on every screen, unaffected by chat virtualization, click-
+    // through everywhere except the card itself. The embedding wizard reuses
+    // the same EmbOnboard the nebula and detail views mount.
+    // The overlay layer spans the whole window (sidebar + conversation + right
+    // bar), so 50% of it is not the middle of the conversation. Measure the
+    // centre column against the overlay layer; the chat scroll area is a
+    // fallback when the column has no rendered content yet.
+    function measureMessageExtractCenter(root) {
+      if (!root || typeof document === 'undefined' || typeof document.querySelector !== 'function') return null;
+      const rightbar = document.querySelector('[data-rightbar-col]');
+      const col = (rightbar && rightbar.previousElementSibling)
+        || document.querySelector('[data-conversation-scroll]') || root;
+      if (!col || typeof col.getBoundingClientRect !== 'function') return null;
+      const cr = col.getBoundingClientRect();
+      const rr = root.getBoundingClientRect();
+      if (!(cr.width > 0) || !(cr.height > 0)) return null;
+      return { col, left: cr.left - rr.left + cr.width / 2, top: cr.top - rr.top + cr.height / 2 };
+    }
+
+    function QdrantMessageExtractOverlay({ t }) {
+      const [state, setState] = React.useState(() => msgExtractState);
+      const rootRef = React.useRef(null);
+      const [cardPos, setCardPos] = React.useState(null);
+      const hasCard = state.task !== null && !state.wizardOpen;
+      React.useEffect(() => {
+        const onStore = () => setState(msgExtractState);
+        msgExtractSubs.add(onStore);
+        setState(msgExtractState);
+        return () => { msgExtractSubs.delete(onStore); };
+      }, []);
+      React.useEffect(() => {
+        if (!hasCard) { setCardPos(null); return undefined; }
+        let observed = null;
+        const update = () => {
+          const m = measureMessageExtractCenter(rootRef.current);
+          if (!m) return;
+          observed = m.col;
+          const next = { left: m.left, top: m.top };
+          setCardPos((prev) => (prev && Math.abs(prev.left - next.left) < 0.5 && Math.abs(prev.top - next.top) < 0.5 ? prev : next));
+        };
+        update();
+        window.addEventListener('resize', update);
+        let ro = null;
+        if (typeof ResizeObserver !== 'undefined') {
+          ro = new ResizeObserver(update);
+          if (rootRef.current) ro.observe(rootRef.current);
+          if (observed) ro.observe(observed);
+        }
+        return () => {
+          window.removeEventListener('resize', update);
+          if (ro) ro.disconnect();
+        };
+      }, [hasCard]);
+      if (state.wizardOpen) {
+        return h('div', {
+          style: { position: 'absolute', inset: 0, zIndex: 40 },
+        }, h(EmbOnboard, { t, onDone: () => setMsgExtractState({ task: msgExtractState.task, wizardOpen: false }) }));
+      }
+      const task = state.task;
+      if (task === null) return null;
+      const color = task.phase === 'error' ? '#d0453c'
+        : task.phase === 'success' ? 'var(--dsw-alias-state-success-primary)'
+        : 'var(--dsw-alias-label-primary)';
+      const text = task.phase === 'running'
+        ? t('msgExtractProgressTitle').replace('{collection}', task.collection)
+        : task.phase === 'success'
+          ? t('msgExtractSuccess').replace('{collection}', task.collection).replace('{count}', String(task.done))
+          : t('msgExtractFailure').replace('{message}', task.error || '');
+      const sub = task.phase === 'running'
+        ? task.done + ' / ' + task.total
+        : task.phase === 'error'
+          ? t('msgExtractPartial').replace('{count}', String(task.done)).replace('{total}', String(task.total))
+          : null;
+      return h('div', { ref: rootRef, style: { position: 'absolute', inset: 0, pointerEvents: 'none', zIndex: 40 } },
+        h('div', {
+          className: 'dshq-msg-extract-card',
+          role: 'status',
+          style: {
+            position: 'absolute',
+            left: cardPos ? cardPos.left : '50%',
+            top: cardPos ? cardPos.top : '50%',
+            transform: 'translate(-50%, -50%)', maxWidth: 'min(440px, calc(100vw - 48px))',
+            maxHeight: 'min(60vh, 320px)', overflowY: 'auto',
+            display: 'flex', alignItems: 'flex-start', gap: 12,
+            padding: '14px 16px', boxSizing: 'border-box',
+            background: 'var(--dsw-alias-bg-layer-1)',
+            border: '1px solid var(--dsw-alias-border-l3)', borderRadius: 14,
+            boxShadow: '0 12px 28px rgba(0,0,0,.18)',
+            pointerEvents: 'auto',
+          },
+        },
+          h('div', { style: { flex: '1 1 auto', minWidth: 0, color: color, fontSize: 14.5, lineHeight: '21px', fontWeight: 500, wordBreak: 'break-word', overflowWrap: 'anywhere' } },
+            text,
+            sub !== null
+              ? h('div', { style: { color: 'var(--dsw-alias-label-tertiary)', fontSize: 12.5, lineHeight: '18px', marginTop: 2 } }, sub)
+              : null),
+          task.phase !== 'running'
+            ? h('button', {
+              type: 'button',
+              className: 'dshq-link',
+              style: {
+                border: 'none', background: 'transparent', cursor: 'pointer',
+                padding: '0 4px', fontSize: 15, lineHeight: 1.2, color: 'var(--dsw-alias-label-tertiary)',
+              },
+              'aria-label': t('msgExtractDismiss'),
+              title: t('msgExtractDismiss'),
+              onClick: () => {
+                if (msgExtractState.task !== null && msgExtractState.task.seq === task.seq) {
+                  setMsgExtractState({ task: null, wizardOpen: msgExtractState.wizardOpen });
+                }
+              },
+            }, '✕')
+            : null));
+    }
+
     // The Host contribution answers through the Remote envelope
     // {ok:true,value} | {ok:false,error}. Every step of that access is optional
     // at runtime: a build without the Host half, a failed mount, or a namespace
@@ -1333,7 +1739,8 @@ window.__ModuleLoader__.load({
     // Slash-search result bubble. The search runs inside an input-trigger
     // claim (module level) while the popover is a separate overlay slot
     // component; this store is the only link between them. One bubble at a
-    // time, 20 hits at most; any other user action dismisses it (see below).
+    // time, 20 hits at most; it stays until chosen, closed with ×/Escape,
+    // superseded by a new search, or retired when the composer unmounts.
     const slashBubbleSubs = new Set();
     let slashBubble = null;
     let slashSearchSeq = 0;
@@ -1346,6 +1753,11 @@ window.__ModuleLoader__.load({
       if (seq !== undefined && slashBubble.seq !== seq) return;
       setSlashBubble(null);
     }
+    // commandUi actions only receive the session, while the composer overlay
+    // owns span-aware insertion. The mounted bubble component registers a
+    // completer per session so picking Qdrant from the command menu lands
+    // `/Qdrant ` at the consumed token's position without replacing the draft.
+    const slashCompleters = new Map();
     // The retrieved item is its payload's readable text (`content` for the
     // session-extract collections; the whole payload otherwise). The exact
     // text is what gets quoted, so what lands in the draft is what will send.
@@ -1377,33 +1789,26 @@ window.__ModuleLoader__.load({
           if (seqRef.current !== null) dismissSlashBubble(seqRef.current);
         };
       }, []);
-      // Any other user action closes the bubble: a press, key, wheel, scroll,
-      // window blur or hiding the page. Only events aimed inside the bubble
-      // itself (scrolling its list, choosing a row) keep it open.
+      // The bubble is a persistent result list: reading elsewhere, typing,
+      // scrolling the conversation, or switching windows must not make the
+      // hits disappear. Only an explicit Escape closes it globally; choosing
+      // a row, the × button, a newer search or leaving the composer also close.
       React.useEffect(() => {
         if (activeSeq === null) return undefined;
-        const inside = (target) => !!(rootRef.current && target && rootRef.current.contains(target));
-        const onPointerDown = (e) => { if (!inside(e.target)) dismissSlashBubble(activeSeq); };
-        const onKeyDown = (e) => { if (!inside(e.target)) dismissSlashBubble(activeSeq); };
-        const onWheel = (e) => { if (!inside(e.target)) dismissSlashBubble(activeSeq); };
-        const onScroll = (e) => { if (!inside(e.target)) dismissSlashBubble(activeSeq); };
-        const onBlur = () => dismissSlashBubble(activeSeq);
-        const onVisibility = () => { if (document.visibilityState === 'hidden') dismissSlashBubble(activeSeq); };
-        document.addEventListener('pointerdown', onPointerDown, true);
+        const onKeyDown = (e) => { if (e.key === 'Escape') dismissSlashBubble(activeSeq); };
         document.addEventListener('keydown', onKeyDown, true);
-        document.addEventListener('wheel', onWheel, true);
-        document.addEventListener('scroll', onScroll, true);
-        window.addEventListener('blur', onBlur);
-        document.addEventListener('visibilitychange', onVisibility);
         return () => {
-          document.removeEventListener('pointerdown', onPointerDown, true);
           document.removeEventListener('keydown', onKeyDown, true);
-          document.removeEventListener('wheel', onWheel, true);
-          document.removeEventListener('scroll', onScroll, true);
-          window.removeEventListener('blur', onBlur);
-          document.removeEventListener('visibilitychange', onVisibility);
         };
       }, [activeSeq]);
+      React.useEffect(() => {
+        if (!sessionId || !inputActions || typeof inputActions.captureInsertion !== 'function' || typeof inputActions.insertText !== 'function') return undefined;
+        const complete = () => inputActions.insertText('/Qdrant ', inputActions.captureInsertion());
+        slashCompleters.set(sessionId, complete);
+        return () => {
+          if (slashCompleters.get(sessionId) === complete) slashCompleters.delete(sessionId);
+        };
+      }, [sessionId, inputActions]);
       if (!mine) return null;
       const choose = (hit) => {
         const text = hitPayloadText(hit);
@@ -1443,39 +1848,64 @@ window.__ModuleLoader__.load({
         role: 'dialog',
         'aria-label': t('qdrantBubbleTitle'),
       },
-        h('div', { className: 'dshq-bubble-head' }, t('qdrantCommandResult').replace('{name}', mine.name)),
+        h('div', { className: 'dshq-bubble-head' },
+          h('span', { className: 'dshq-bubble-title' }, t('qdrantCommandResult').replace('{name}', mine.name)),
+          h('button', {
+            type: 'button',
+            className: 'dshq-bubble-close',
+            'aria-label': t('qdrantBubbleClose'),
+            title: t('qdrantBubbleClose'),
+            onPointerDown: (e) => e.preventDefault(),
+            onClick: () => dismissSlashBubble(mine.seq),
+          }, '×')),
         rows.length
           ? h('div', { className: 'dshq-bubble-list' }, rows)
           : h('div', { className: 'dshq-bubble-empty' }, t('qdrantCommandNoResults')));
     }
-    // Slash menu source. A pick lands plain text (`/Qdrant `) instead of
-    // running anything, so Enter on the highlighted row completes the command
-    // and the user keeps typing the query; Enter on the completed line runs the
-    // search through a claim (the draft is consumed, the hits go to the
-    // bubble above). commandUi cannot express this: a contribution's pick
-    // always consumes the token and runs its action immediately.
+    // commandUi actions only hand over the session; the mounted composer
+    // overlay performs the actual span-aware insertion. Without one, fall back
+    // to the public draft API so the menu row always does something sensible.
+    function completeQdrantSlashCommand(session) {
+      const sessionId = session && session.sessionId;
+      if (!sessionId) return;
+      const complete = slashCompleters.get(sessionId);
+      if (complete) {
+        complete();
+        return;
+      }
+      try {
+        const sessionsService = moduleCtx && typeof moduleCtx.get === 'function' ? moduleCtx.get('sessions') : undefined;
+        if (!sessionsService || typeof sessionsService.scope !== 'function') return;
+        const scope = sessionsService.scope(sessionId);
+        const conversation = scope && typeof scope.get === 'function' ? scope.get('conversation') : undefined;
+        const input = conversation && conversation.input && typeof conversation.input.for === 'function' ? conversation.input.for(scope) : undefined;
+        if (!input || typeof input.setDraft !== 'function' || !input.state || typeof input.state.getSnapshot !== 'function') return;
+        const snapshot = input.state.getSnapshot();
+        const draft = snapshot && typeof snapshot.draft === 'string' ? snapshot.draft : '';
+        input.setDraft('/Qdrant ' + draft.replace(/^\s+/, ''));
+        if (typeof input.focus === 'function') input.focus();
+      } catch (e) { /* completing a menu row must never break the composer */ }
+    }
+    function qdrantCommandContribution(t) {
+      return {
+        name: 'Qdrant',
+        description: () => t('qdrantCommandDesc'),
+        icon: QdrantIcon,
+        available: (session) => !!(session && session.sessionId),
+        ui: { kind: 'action', run: (session) => completeQdrantSlashCommand(session) },
+      };
+    }
+    // The visible menu row lives in commandUi's "指令" section alongside other
+    // plugin commands. This input-trigger source only owns Enter for
+    // `/Qdrant <query>`; returning no candidates avoids a duplicate row in a
+    // separate group above the host menu.
     function qdrantSlashSource(t) {
       const NAME = 'Qdrant';
       return {
         trigger: '/',
         name: 'qdrant',
-        // Ahead of the host command group, so `/Q` highlights this row by
-        // default instead of whatever host command happens to match.
-        order: -1,
-        showGroupTitle: false,
-        async candidates(session, req) {
-          if (!session || !session.sessionId) return [];
-          const query = (req.query || '').trim().toLowerCase();
-          // An empty query leaves the default menu untouched: the row only
-          // shows once the user starts narrowing towards it.
-          if (query === '') return [];
-          const label = t('qdrantCommandLabel');
-          const hit = [NAME, label].some((text) => text.toLowerCase().includes(query));
-          return hit ? [{ name: NAME, label: label, description: t('qdrantCommandDesc') }] : [];
-        },
-        onPick() {
-          return { text: '/' + NAME + ' ' };
-        },
+        async candidates() { return []; },
+        onPick() { return undefined; },
         async matchEnter(session, line, signal, envelope) {
           if (!session || !session.sessionId) return undefined;
           // Attachments would be dropped by a claim that does not accept
@@ -1498,6 +1928,43 @@ window.__ModuleLoader__.load({
         },
       };
     }
+    // DSH builds the "指令" section as: named official rows, then the rest of
+    // the host commands in catalog order, then commandUi contributions. Qdrant
+    // is a contribution, so it lands after iconless host commands (acp etc.).
+    // Reorder only the empty-query candidate array so it follows the last icon
+    // row; the menu uses that same array for highlighting and keyboard order.
+    // This touches the trigger service's private source list, so fall back to
+    // the host order if DSH changes its shape.
+    function pinQdrantAfterIcons(inputTriggers) {
+      try {
+        const sources = inputTriggers && inputTriggers.live && inputTriggers.live.sources;
+        if (!Array.isArray(sources)) return undefined;
+        const command = sources.find((s) => s && s.trigger === '/' && s.name === 'command');
+        if (!command || typeof command.candidates !== 'function') return undefined;
+        const original = command.candidates;
+        const wrapped = async function (session, req) {
+          const rows = await original.call(this, session, req);
+          if (!Array.isArray(rows) || !req || req.query !== '') return rows;
+          const at = rows.findIndex((row) => row && row.name === 'Qdrant');
+          if (at < 0) return rows;
+          let lastIcon = -1;
+          for (let i = 0; i < at; i += 1) {
+            if (rows[i] && rows[i].icon) lastIcon = i;
+          }
+          if (lastIcon < 0 || at === lastIcon + 1) return rows;
+          const out = rows.slice();
+          const row = out.splice(at, 1)[0];
+          out.splice(lastIcon + 1, 0, row);
+          return out;
+        };
+        command.candidates = wrapped;
+        return () => {
+          if (command.candidates === wrapped) command.candidates = original;
+        };
+      } catch (e) {
+        return undefined;
+      }
+    }
     async function runQdrantSearch(t, args, sessionId) {
       const query = (args || '').trim();
       if (query === '') return { kind: 'error', text: t('qdrantCommandPrompt') };
@@ -1505,13 +1972,18 @@ window.__ModuleLoader__.load({
       if (!config.baseUrl.trim()) return { kind: 'error', text: t('notConfiguredTitle') };
       const name = config.nebulaCollections[0];
       if (!name) return { kind: 'error', text: t('qdrantCommandNoCollection') };
+      // A new search supersedes the previous bubble and any in-flight search:
+      // late results must not overwrite the newer query or resurrect old hits.
+      const seq = ++slashSearchSeq;
+      dismissSlashBubble();
       try {
         const hits = await searchPoints(config, name, await embedText(config, query), null);
+        if (seq !== slashSearchSeq) return { kind: 'success' };
         // Results land in the composer bubble (overlay slot), never in the
         // conversation area or as a composer notice. No `text` on the success
         // outcome: the machine only raises a notice when text is present.
         setSlashBubble({
-          seq: ++slashSearchSeq,
+          seq: seq,
           sessionId: sessionId,
           name: name,
           query: query,
@@ -1519,6 +1991,7 @@ window.__ModuleLoader__.load({
         });
         return { kind: 'success' };
       } catch (e) {
+        if (seq !== slashSearchSeq) return { kind: 'success' };
         if (e && e.message === 'NEED_EMB_CONFIG') return { kind: 'error', text: t('searchNeedsEmb') };
         const error = wrapNetError(e);
         return { kind: 'error', text: (error && error.message) || String(error) };
@@ -4250,6 +4723,11 @@ window.__ModuleLoader__.load({
     function EmbOnboard({ t, onDone }) {
       const [step, setStep] = React.useState(0);
       const [cloud, setCloud] = React.useState(true);
+      React.useEffect(() => {
+        const onKey = (e) => { if (e.key === 'Escape') onDone(); };
+        window.addEventListener('keydown', onKey);
+        return () => window.removeEventListener('keydown', onKey);
+      }, [onDone]);
       const initial = readConfig();
       const [embUrl, setEmbUrl] = React.useState(() => initial.embUrl);
       const [embModel, setEmbModel] = React.useState(() => initial.embModel);
@@ -5217,6 +5695,44 @@ window.__ModuleLoader__.load({
         }
       }, [collections, sel, loadCollection]);
 
+      // A points-written broadcast can arrive while this view is mounted and
+      // idle: one tick re-runs the stale check below (no other reaction).
+      const [pointsWrittenTick, setPointsWrittenTick] = React.useState(0);
+      React.useEffect(() => {
+        const onData = (ev) => {
+          const detail = (ev && ev.detail) || {};
+          if (detail.kind === 'points-written') setPointsWrittenTick((v) => v + 1);
+        };
+        window.addEventListener(DATA_EVENT, onData);
+        return () => window.removeEventListener(DATA_EVENT, onData);
+      }, []);
+
+      // A message-extract write may have landed for the selected collection
+      // while the nebula tab was closed (or showing another session). The
+      // stale mark survives until the view can act on it: consume it here —
+      // on mount, on selection/load-amount change, on an idle points-written
+      // broadcast, and when an in-flight load finishes (phase/streaming are
+      // dependencies, while marks are kept during loading/computing/streaming
+      // so no concurrent reload is started). A sky whose window was already
+      // full drops the mark without a reload — only when the cached cloud is
+      // confirmed to be this collection from this connection; a reload could
+      // not make the new points visible either.
+      React.useEffect(() => {
+        if (!isConfigured(config) || sel.length !== 1) return;
+        const name = sel[0];
+        const key = config.baseUrl + '|' + name;
+        if (!nebulaStale.has(key)) return;
+        if (nebulaCache.streaming || nebulaCache.phase === 'loading' || nebulaCache.phase === 'computing') return;
+        const d = nebulaCache.data;
+        const shown = Array.isArray(nebulaCache.name) ? nebulaCache.name : (nebulaCache.name ? [nebulaCache.name] : []);
+        const cacheMatches = shown.length === 1 && shown[0] === name && nebulaLoadBaseUrl === config.baseUrl;
+        if (d && Array.isArray(d.points) && d.truncated && cacheMatches) { nebulaStale.delete(key); return; }
+        const amount = Math.min(clampLoadPoints(config.nebulaPoints), clampQuota(config.nebulaMaxPoints));
+        if (amount <= 0) return; // keep the mark: a real amount may come later
+        nebulaStale.delete(key);
+        loadCollection([name], amount);
+      }, [config.baseUrl, config.nebulaPoints, config.nebulaMaxPoints, collections, sel, loadCollection, phase, streaming, pointsWrittenTick]);
+
       // 清空搜索框（含纯空格）= 退出搜索视图：清掉命中发光与搜索错误。
       // 任何对输入的修改都使在途搜索失效（晚到的结果不得画回空输入框），
       // 并把本地的「搜索中…」复位，让用户能马上发起新的搜索。
@@ -5489,7 +6005,7 @@ window.__ModuleLoader__.load({
           const pending = batch.slice();
           batch.length = 0;
           try {
-            await apiRequest('PUT', writeCfg, '/collections/' + encodeURIComponent(collection) + '/points',
+            await apiRequest('PUT', writeCfg, '/collections/' + encodeURIComponent(collection) + '/points?wait=true',
               { points: pending.map((p) => p.record) });
             ok += pending.length;
           } catch (e) {
@@ -6067,7 +6583,7 @@ window.__ModuleLoader__.load({
       // is reached through the connection RPC), and every entry here is an
       // activation gate -- a missing service would leave the whole plugin
       // inactive, so we only declare what is actually used.
-      inject: ['slots', 'locale', 'sidebarRight', 'sidebarRightTabs', 'sessions', 'uiConversation', 'connection', 'inputTriggers'],
+      inject: ['slots', 'locale', 'sidebarRight', 'sidebarRightTabs', 'sessions', 'uiConversation', 'connection', 'inputTriggers', 'commandUi'],
       apply(ctx) {
         // The extraction flow needs ctx inside a function component, and slot
         // components only ever receive props. Official packages solve this by
@@ -6082,6 +6598,10 @@ window.__ModuleLoader__.load({
           if (!inputTriggers) return undefined;
           return inputTriggers.registerSource(qdrantSlashSource(ctx.locale.bind(NS)));
         }, 'qdrant: slash source');
+        ctx.effect(() => ctx.commandUi.register(
+          qdrantCommandContribution(ctx.locale.bind(NS)),
+        ), 'qdrant: slash command row');
+        ctx.effect(() => pinQdrantAfterIcons(ctx.get('inputTriggers')), 'qdrant: menu order');
         // Button press feedback: inline styles can't express :hover/:active,
         // so inject one tiny stylesheet for all plugin buttons.
         ctx.effect(() => {
@@ -6118,7 +6638,12 @@ window.__ModuleLoader__.load({
             // Slash-search result bubble: a compact popover above the composer
             // (same anchor as the host slash menu), never a full-width panel.
             + '.dshq-bubble{position:absolute;bottom:calc(100% + 8px);left:0;z-index:100;width:min(380px,100%);max-height:min(320px,60vh);box-sizing:border-box;display:flex;flex-direction:column;overflow:hidden;border:1px solid var(--dsw-alias-border-l3);border-radius:var(--dsw-radius-xl);background:var(--dsw-alias-bg-layer-1);box-shadow:var(--dsw-elevation-prominent,0 10px 24px rgba(0,0,0,.16));color:var(--dsw-alias-label-primary)}'
-            + '.dshq-bubble-head{flex:none;padding:8px 12px 6px;font-size:11px;line-height:16px;color:var(--dsw-alias-label-tertiary)}'
+            + '.dshq-bubble-head{flex:none;display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 8px 6px 12px;font-size:11px;line-height:16px;color:var(--dsw-alias-label-tertiary)}'
+            + '.dshq-bubble-title{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}'
+            + '.dshq-bubble-close{flex:none;width:22px;height:22px;display:inline-flex;align-items:center;justify-content:center;padding:0;border:0;border-radius:var(--dsw-radius-md,8px);background:transparent;color:var(--dsw-alias-label-tertiary);font:inherit;font-size:16px;line-height:1;cursor:pointer}'
+            + '@media (hover:hover){.dshq-bubble-close:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}}'
+            + '.dshq-bubble-close:active{background:var(--dsw-alias-interactive-bg-active)}'
+            + '.dshq-bubble-close:focus-visible{outline:var(--dsw-focus-ring-width,1px) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:-2px}'
             + '.dshq-bubble-list{min-height:0;overflow-y:auto;display:flex;flex-direction:column;gap:1px;padding:0 4px 4px}'
             + '.dshq-bubble-item{display:flex;flex-direction:column;gap:3px;width:100%;box-sizing:border-box;padding:7px 8px;border:0;border-radius:var(--dsw-radius-md,8px);background:transparent;cursor:pointer;text-align:left;font:inherit;color:var(--dsw-alias-label-primary)}'
             + '@media (hover:hover){.dshq-bubble-item:hover{background:var(--dsw-alias-interactive-bg-hover)}}'
@@ -6126,7 +6651,16 @@ window.__ModuleLoader__.load({
             + '.dshq-bubble-item:focus-visible{outline:var(--dsw-focus-ring-width,1px) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:-2px}'
             + '.dshq-bubble-text{font-size:13px;line-height:19px;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;word-break:break-word}'
             + '.dshq-bubble-meta{display:flex;justify-content:space-between;gap:8px;font-size:11px;line-height:15px;color:var(--dsw-alias-label-tertiary)}'
-            + '.dshq-bubble-empty{padding:10px 12px;font-size:12px;color:var(--dsw-alias-label-secondary)}';
+            + '.dshq-bubble-empty{padding:10px 12px;font-size:12px;color:var(--dsw-alias-label-secondary)}'
+            // Message-extract action icon (user / assistant action rows):
+            // host-shaped 28px icon button, token-driven, with the ongoing
+            // dim state MessageIconActions uses to keep hover rows visible.
+            + '.dshq-msg-extract{display:inline-flex;align-items:center;justify-content:center;width:calc(28px + var(--dsh-content-font-delta,0px));height:calc(28px + var(--dsh-content-font-delta,0px));padding:6px;border:none;border-radius:var(--dsw-radius-sm,6px);background:transparent;color:var(--dsw-alias-label-tertiary);cursor:pointer}'
+            + '@media (hover:hover){.dshq-msg-extract:hover:not([aria-disabled="true"]){background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-secondary)}}'
+            + '.dshq-msg-extract:active:not([aria-disabled="true"]){background:var(--dsw-alias-interactive-bg-active)}'
+            + '.dshq-msg-extract[aria-disabled="true"]{opacity:.4;cursor:default}'
+            + '.dshq-msg-extract[data-action-ongoing]{opacity:.6}'
+            + '.dshq-msg-extract:focus-visible{outline:var(--dsw-focus-ring-width,1px) solid var(--dsw-focus-ring-color,var(--dsw-alias-state-business-primary));outline-offset:-2px}';
           document.head.appendChild(st);
           return () => st.remove();
         }, 'qdrant: button feedback css');
@@ -6178,6 +6712,26 @@ window.__ModuleLoader__.load({
           name: 'conversation.input.overlay', id: 'qdrant-search-bubble', order: 5, locale: NS,
           inject: (sid) => ({ sessionId: sid }),
         }, QdrantSearchBubble)), 'qdrant: slash result bubble');
+        // Message-extract icon on user / assistant action rows (openspec
+        // nebula-message-extract). List slots: our entry is appended after the
+        // host's own actions and receives the row's { messageId } from the
+        // owner; inject supplies { sessionId } (session scope supplies none by
+        // itself, same as the nebula view above).
+        ctx.effect(() => ctx.slots.inject('conversation.chat.user-actions', () => ctx.slots.register({
+          name: 'conversation.chat.user-actions', id: 'qdrant-message-extract', locale: NS,
+          inject: (sid) => ({ sessionId: sid }),
+        }, QdrantMessageExtractAction)), 'qdrant: user message extract action');
+        ctx.effect(() => ctx.slots.inject('conversation.chat.assistant-actions', () => ctx.slots.register({
+          name: 'conversation.chat.assistant-actions', id: 'qdrant-message-extract', locale: NS,
+          inject: (sid) => ({ sessionId: sid }),
+        }, QdrantMessageExtractAction)), 'qdrant: assistant message extract action');
+        // Progress / result card + embedding wizard, in the app-level
+        // floating layer: survives chat virtualization and is visible from
+        // any screen. Click-through layer — the card re-enables pointer
+        // events on itself.
+        ctx.effect(() => ctx.slots.inject('shell.overlay', () => ctx.slots.register({
+          name: 'shell.overlay', id: 'qdrant-message-extract-overlay', locale: NS,
+        }, QdrantMessageExtractOverlay)), 'qdrant: message extract overlay');
       },
     };
   },
